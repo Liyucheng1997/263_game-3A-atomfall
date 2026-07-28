@@ -1,0 +1,228 @@
+{
+  "round": 97,
+  "url": "http://127.0.0.1:4863",
+  "size": "1600x900",
+  "capturedAt": "2026-07-28T11:26:15.461Z",
+  "shots": [
+    {
+      "id": "01-opening-vista",
+      "title": "Opening vista — first frame the player sees",
+      "critique": "Composition, landmark readability, aerial perspective, sun angle, terrain silhouette.",
+      "metrics": {
+        "calls": 514,
+        "triangles": 2061872,
+        "geometries": 280,
+        "textures": 105,
+        "programs": 55,
+        "fps": 445
+      },
+      "file": "review/round-97/01-opening-vista.png"
+    },
+    {
+      "id": "02-golden-hour",
+      "title": "Golden hour over the wasteland",
+      "critique": "God rays, long shadows, sky gradient banding, colour grade, horizon haze.",
+      "metrics": {
+        "calls": 522,
+        "triangles": 2096792,
+        "geometries": 281,
+        "textures": 105,
+        "programs": 55,
+        "fps": 444
+      },
+      "file": "review/round-97/02-golden-hour.png"
+    },
+    {
+      "id": "03-terrain-detail",
+      "title": "Ground detail at eye level",
+      "critique": "Texel density, tiling artefacts, splat blending, normal map response, roughness variation.",
+      "metrics": {
+        "calls": 430,
+        "triangles": 1958066,
+        "geometries": 283,
+        "textures": 105,
+        "programs": 55,
+        "fps": 515
+      },
+      "file": "review/round-97/03-terrain-detail.png"
+    },
+    {
+      "id": "04-ruins",
+      "title": "Ruined town structures",
+      "critique": "Structural damage believability, material variety, interior readability, prop storytelling.",
+      "metrics": {
+        "calls": 453,
+        "triangles": 2255018,
+        "geometries": 348,
+        "textures": 101,
+        "programs": 55,
+        "fps": 600
+      },
+      "file": "review/round-97/04-ruins.png"
+    },
+    {
+      "id": "05-weapon-viewmodel",
+      "title": "Weapon viewmodel, hip fire",
+      "critique": "Hands present, model fidelity at close range, material quality, silhouette, sway pose.",
+      "metrics": {
+        "calls": 459,
+        "triangles": 2257318,
+        "geometries": 373,
+        "textures": 107,
+        "programs": 55,
+        "fps": 609
+      },
+      "file": "review/round-97/05-weapon-viewmodel.png"
+    },
+    {
+      "id": "06-weapon-ads",
+      "title": "Aiming down sights",
+      "critique": "Sight alignment, FOV transition, depth of field, reticle quality.",
+      "metrics": {
+        "calls": 421,
+        "triangles": 2125695,
+        "geometries": 395,
+        "textures": 109,
+        "programs": 58,
+        "fps": 383
+      },
+      "file": "review/round-97/06-weapon-ads.png"
+    },
+    {
+      "id": "07-pipboy",
+      "title": "Pip-Boy raised, STAT tab",
+      "critique": "Device physicality, CRT authenticity, glow spill onto arm, typography, layout fidelity.",
+      "metrics": {
+        "calls": 484,
+        "triangles": 2252986,
+        "geometries": 430,
+        "textures": 129,
+        "programs": 73,
+        "fps": 515
+      },
+      "file": "review/round-97/07-pipboy.png"
+    },
+    {
+      "id": "08-pipboy-map",
+      "title": "Pip-Boy MAP tab",
+      "critique": "Vector map legibility, landmark icons, phosphor persistence, screen curvature.",
+      "metrics": {
+        "calls": 484,
+        "triangles": 2252986,
+        "geometries": 430,
+        "textures": 129,
+        "programs": 73,
+        "fps": 507
+      },
+      "file": "review/round-97/08-pipboy-map.png"
+    },
+    {
+      "id": "09-enemy-encounter",
+      "title": "Hostile at mid range",
+      "critique": "Character silhouette, armour readability, animation pose, scale against environment.",
+      "metrics": {
+        "calls": 465,
+        "triangles": 2263038,
+        "geometries": 432,
+        "textures": 131,
+        "programs": 73,
+        "fps": 481
+      },
+      "file": "review/round-97/09-enemy-encounter.png"
+    },
+    {
+      "id": "10-vats",
+      "title": "V.A.T.S. engaged",
+      "critique": "Grade shift, limb targeting overlay, percentage readouts, time-dilation readability.",
+      "metrics": {
+        "calls": 459,
+        "triangles": 2237670,
+        "geometries": 433,
+        "textures": 130,
+        "programs": 73,
+        "fps": 441
+      },
+      "file": "review/round-97/10-vats.png"
+    },
+    {
+      "id": "11-radstorm",
+      "title": "Radiation storm",
+      "critique": "Sky colour, particulate density, lightning, grade, screen static, oppressiveness.",
+      "metrics": {
+        "calls": 453,
+        "triangles": 2191516,
+        "geometries": 444,
+        "textures": 129,
+        "programs": 73,
+        "fps": 515
+      },
+      "file": "review/round-97/11-radstorm.png"
+    },
+    {
+      "id": "12-night",
+      "title": "Night, ruins under moonlight",
+      "critique": "Black levels, moonlight colour, emissive sources, star field, silhouette legibility.",
+      "metrics": {
+        "calls": 443,
+        "triangles": 2205296,
+        "geometries": 444,
+        "textures": 129,
+        "programs": 73,
+        "fps": 536
+      },
+      "file": "review/round-97/12-night.png"
+    }
+  ],
+  "console": [
+    {
+      "level": "warning",
+      "text": "THREE.WebGLProgram: Program Info Log: (64,12-86): warning X3595: gradient instruction used in a loop with varying iteration; partial derivatives may have undefined value\n\n\n\u0000"
+    }
+  ],
+  "services": [
+    "art",
+    "render",
+    "world",
+    "story",
+    "player",
+    "entities",
+    "combat",
+    "vats",
+    "dialogue",
+    "audio",
+    "hud",
+    "pipboy"
+  ],
+  "debugHooks": [
+    "__THREE__",
+    "__ATOMFALL__",
+    "__ATOMFALL_MODULES__",
+    "__artPreview__",
+    "__renderDebug__",
+    "__worldDebug__",
+    "__storyDebug__",
+    "__entityDebug__",
+    "__combatDebug__",
+    "__vatsDebug__",
+    "__dialogueDebug__",
+    "__terminalDebug__",
+    "__lockDebug__",
+    "__questDebug__",
+    "__dialogueAudit__",
+    "__audioDebug__",
+    "__hudDebug__",
+    "__pipboyDebug__",
+    "__ATOMFALL_READY__",
+    "__atomfallDismissBoot__"
+  ],
+  "summary": {
+    "captured": 12,
+    "failed": 0,
+    "invalid": 0,
+    "consoleErrors": 0,
+    "consoleWarnings": 1,
+    "peakDrawCalls": 522,
+    "peakTriangles": 2263038
+  },
+  "missingModules": []
+}

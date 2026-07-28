@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ATOMFALL — art direction QA</title>
+<style>
+  html,body{margin:0;height:100%;background:#141210;color:#d9d2be;
+    font:12px/1.4 "Consolas","Courier New",monospace;overflow:hidden}
+  #c{position:fixed;inset:0}
+  #ui{position:fixed;top:0;left:0;right:0;padding:8px 12px;display:flex;gap:8px;
+    align-items:center;background:linear-gradient(#141210ee,#14121000);z-index:2}
+  button{background:#2a2724;color:#d9d2be;border:1px solid #55524b;padding:4px 10px;
+    font:inherit;cursor:pointer;text-transform:uppercase;letter-spacing:.08em}
+  button.on{background:#3bff78;color:#0a0f0b;border-color:#3bff78}
+  #hint{opacity:.6;margin-left:auto}
+  #labels{position:fixed;inset:0;pointer-events:none;z-index:1}
+  .lab{position:absolute;transform:translate(-50%,0);white-space:nowrap;
+    text-shadow:0 1px 2px #000;font-size:11px;letter-spacing:.04em}
+  .lab b{color:#e2d6b8;font-weight:400}
+  .lab i{opacity:.55;font-style:normal}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="labels"></div>
+<div id="ui">
+  <button data-tab="materials" class="on">materials</button>
+  <button data-tab="decals">decals</button>
+  <button data-tab="signs">signs</button>
+  <button data-tab="brands">brands</button>
+  <button id="tod">noon</button>
+  <span id="hint">drag to orbit · scroll to zoom · this page loads only src/art</span>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { ArtDirection } from './ArtDirection.js';
+import { MATERIAL_IDS } from './materials.js';
+import { DECAL_IDS } from './decals.js';
+import { SIGN_STYLE_IDS } from './Signage.js';
+import { BRANDS, timeOfDayGrades } from './palette.js';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
+const sun = new THREE.DirectionalLight(0xffffff, 1);
+scene.add(sun);
+const hemi = new THREE.HemisphereLight(0xffffff, 0x000000, 1);
+scene.add(hemi);
+
+// A minimal stand-in for the engine ctx so ArtDirection can boot standalone.
+const ctx = {
+  scene, camera, renderer, quality: 'high',
+  services: new Map(),
+  provide(n, a) { this.services.set(n, a); return a; },
+  get(n) { return this.services.get(n); },
+};
+const art = new ArtDirection();
+await art.init(ctx);
+const A = ctx.services.get('art');
+window.__art__ = A;
+
+// ---------------------------------------------------------------- grading ---
+const TODS = ['dawn', 'noon', 'dusk', 'night', 'radstorm'];
+let todI = 1;
+function applyTod() {
+  const g = timeOfDayGrades[TODS[todI]];
+  sun.color.copy(g.sun); sun.intensity = g.sunIntensity;
+  hemi.color.copy(g.ambient); hemi.groundColor.copy(g.ground);
+  hemi.intensity = g.ambientIntensity;
+  scene.background = g.sky.clone();
+  scene.environment = A.environment(TODS[todI]);
+  scene.environmentIntensity = 0.7;
+  scene.fog = new THREE.FogExp2(g.fog.getHex(), g.fogDensity * 0.4);
+  renderer.toneMappingExposure = g.exposure;
+  // The grade's own azimuth points the sun away from this camera, which is
+  // right for the world and useless for inspecting a swatch. Colour and
+  // intensity come from the table; the direction is a fixed 3/4 key.
+  sun.position.set(-6, 7, 9);
+  document.getElementById('tod').textContent = TODS[todI];
+}
+
+// ------------------------------------------------------------------ layout --
+const root = new THREE.Group();
+scene.add(root);
+const labelHost = document.getElementById('labels');
+let entries = [];
+const COLS = 5, GAP = 2.0;
+
+const sphereGeo = new THREE.SphereGeometry(0.42, 64, 40);
+const slabGeo = new THREE.BoxGeometry(0.95, 0.95, 0.14);
+const quadGeo = new THREE.PlaneGeometry(1.05, 1.05);
+
+function clearGrid() {
+  for (const e of entries) { root.remove(e.obj); e.el.remove(); }
+  entries = [];
+  while (root.children.length) root.remove(root.children[0]);
+}
+
+function place(i, obj, title, sub) {
+  const col = i % COLS, row = (i / COLS) | 0;
+  obj.position.set((col - (COLS - 1) / 2) * GAP, -row * GAP, 0);
+  root.add(obj);
+  const el = document.createElement('div');
+  el.className = 'lab';
+  el.innerHTML = `<b>${title}</b>${sub ? ` <i>${sub}</i>` : ''}`;
+  labelHost.appendChild(el);
+  entries.push({ obj, el });
+}
+
+function buildMaterials() {
+  clearGrid();
+  MATERIAL_IDS.forEach((id, i) => {
+    const info = A.materialInfo(id);
+    const g = new THREE.Group();
+    const s = new THREE.Mesh(sphereGeo, A.material(id));
+    s.position.x = -0.46;
+    const b = new THREE.Mesh(slabGeo, A.material(id));
+    b.position.set(0.46, 0, 0);
+    b.rotation.set(-0.32, 0.42, 0.08);
+    g.add(s, b);
+    place(i, g, id, `${info.resolution}² · ${info.texelsPerMetre}tx/m`);
+  });
+}
+
+function buildTextureGrid(ids, texFor, sub) {
+  clearGrid();
+  ids.forEach((id, i) => {
+    const t = texFor(id);
+    const m = new THREE.MeshBasicMaterial({ map: t, transparent: true, side: THREE.DoubleSide });
+    const q = new THREE.Mesh(quadGeo, m);
+    const img = t.image;
+    if (img && img.width && img.height) q.scale.set(1, img.height / img.width, 1);
+    place(i, q, id, sub);
+  });
+}
+
+const TABS = {
+  materials: buildMaterials,
+  decals: () => buildTextureGrid(DECAL_IDS, (id) => A.decal(id), ''),
+  signs: () => buildTextureGrid(SIGN_STYLE_IDS,
+    (id) => A.sign({ diner: 'PROSPECT DINER', motel: 'STARLITE', gasStation: 'RED COMET',
+      civilDefense: 'FALLOUT SHELTER', billboard: 'ATOM-COLA', roadSign: 'NEW CANAAN',
+      storefront: 'SUNBEAM APPLIANCES', vaultDoor: '17', warning: 'DANGER' }[id],
+    { style: id, brand: { gasStation: 'RED_COMET', billboard: 'ATOM_COLA' }[id] }), ''),
+  brands: () => buildTextureGrid(Object.keys(BRANDS), (id) => A.brandLogo(id), ''),
+};
+
+let tab = 'materials';
+function setTab(t) {
+  tab = t;
+  for (const b of document.querySelectorAll('[data-tab]')) b.classList.toggle('on', b.dataset.tab === t);
+  TABS[t]();
+  frameAll();
+}
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => setTab(b.dataset.tab);
+document.getElementById('tod').onclick = () => { todI = (todI + 1) % TODS.length; applyTod(); };
+
+// ------------------------------------------------------------------ camera --
+let dist = 9, yaw = 0, pitch = -0.12, target = new THREE.Vector3();
+function frameAll() {
+  const rows = Math.ceil(entries.length / COLS);
+  target.set(0, -(rows - 1) * GAP / 2, 0);
+  dist = Math.max(6, rows * GAP * 1.05 + 3);
+  yaw = 0; pitch = -0.05;
+}
+function updateCam() {
+  camera.position.set(
+    target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+    target.y + Math.sin(pitch) * dist,
+    target.z + Math.cos(yaw) * Math.cos(pitch) * dist
+  );
+  camera.lookAt(target);
+}
+let drag = false, px = 0, py = 0;
+canvas.onpointerdown = (e) => { drag = true; px = e.clientX; py = e.clientY; };
+addEventListener('pointerup', () => { drag = false; });
+addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  yaw -= (e.clientX - px) * 0.005; pitch = Math.max(-1.2, Math.min(1.2, pitch + (e.clientY - py) * 0.004));
+  px = e.clientX; py = e.clientY;
+});
+canvas.onwheel = (e) => { dist = Math.max(2, dist * (1 + Math.sign(e.deltaY) * 0.08)); };
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+applyTod();
+setTab('materials');
+
+const v = new THREE.Vector3();
+function tick() {
+  updateCam();
+  renderer.render(scene, camera);
+  for (const e of entries) {
+    v.copy(e.obj.position).add(root.position);
+    v.y -= 0.86;
+    v.project(camera);
+    const on = v.z < 1;
+    e.el.style.display = on ? 'block' : 'none';
+    e.el.style.left = `${(v.x * 0.5 + 0.5) * innerWidth}px`;
+    e.el.style.top = `${(-v.y * 0.5 + 0.5) * innerHeight}px`;
+  }
+  requestAnimationFrame(tick);
+}
+tick();
+window.__previewReady__ = true;
+</script>
+</body>
+</html>

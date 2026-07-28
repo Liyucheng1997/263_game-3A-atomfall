@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ATOMFALL — Sound Library Audition</title>
+<style>
+  :root { --phos: #7dff6b; --amber: #ffb347; --bg: #0a0d09; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--phos);
+    font: 12px/1.5 "Courier New", monospace; padding: 18px 20px 60px;
+    text-shadow: 0 0 6px rgba(125,255,107,.35);
+  }
+  h1 { font-size: 15px; letter-spacing: .22em; margin: 0 0 4px; }
+  h2 { font-size: 11px; letter-spacing: .3em; color: var(--amber); margin: 22px 0 8px;
+       border-bottom: 1px solid rgba(255,179,71,.3); padding-bottom: 4px; }
+  p.note { color: #4e7a46; margin: 0 0 14px; max-width: 70ch; }
+  .grid { display: flex; flex-wrap: wrap; gap: 5px; }
+  button {
+    background: #101610; color: var(--phos); border: 1px solid #2c4a28;
+    padding: 5px 9px; font: inherit; cursor: pointer; letter-spacing: .04em;
+  }
+  button:hover { background: #1b2a19; border-color: var(--phos); }
+  button:active { background: var(--phos); color: #000; }
+  button.hot { border-color: var(--amber); color: var(--amber); }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 8px 0; }
+  input[type=range] { width: 190px; accent-color: var(--phos); }
+  #log { margin-top: 20px; color: #4e7a46; white-space: pre-wrap; max-height: 180px; overflow: auto;
+         border-top: 1px solid #24391f; padding-top: 8px; }
+  #status { color: var(--amber); }
+  label { color: #6ea865; }
+</style>
+</head>
+<body>
+<h1>ATOMFALL // AUDIO SUBSYSTEM AUDITION</h1>
+<p class="note">
+  Every sound below is synthesised at runtime — there are no audio files in this project.
+  Click anywhere first to satisfy the browser autoplay policy. This page is a development
+  tool; the shipping game drives the same library from the event bus.
+</p>
+<div class="row"><span id="status">CLICK TO ENGAGE AUDIO</span></div>
+
+<div class="row">
+  <label>MASTER <input id="vol" type="range" min="0" max="1" step="0.01" value="0.9"></label>
+  <label>MUFFLE <input id="muffle" type="range" min="0" max="1" step="0.01" value="0"></label>
+  <label>GEIGER <input id="geiger" type="range" min="0" max="60" step="0.5" value="0"></label>
+  <span id="geigerRate"></span>
+</div>
+
+<h2>RADIO</h2>
+<div class="grid" id="radio"></div>
+
+<h2>REVERB SPACE</h2>
+<div class="grid" id="env"></div>
+
+<h2>AMBIENCE BED</h2>
+<div class="grid" id="amb"></div>
+
+<h2>SOUND LIBRARY</h2>
+<div class="row">
+  <button id="all" class="hot">AUDITION EVERYTHING</button>
+  <label>FILTER <input id="filter" style="background:#101610;color:var(--phos);border:1px solid #2c4a28;font:inherit;padding:4px"></label>
+</div>
+<div class="grid" id="lib"></div>
+
+<div id="log"></div>
+
+<script type="module">
+import { AudioModule } from './AudioModule.js';
+import { EventBus } from '../core/EventBus.js';
+import { GameState } from '../core/GameState.js';
+
+const logEl = document.getElementById('log');
+const lines = [];
+function log(s) { lines.push(s); if (lines.length > 60) lines.shift(); logEl.textContent = lines.join('\n'); logEl.scrollTop = 1e6; }
+const ow = console.warn, oe = console.error;
+console.warn = (...a) => { log('WARN ' + a.map(String).join(' ')); ow(...a); };
+console.error = (...a) => { log('ERR  ' + a.map(String).join(' ')); oe(...a); };
+
+const bus = new EventBus();
+const state = new GameState(bus);
+state.stats.kills = 23;
+state.discovered.add('a'); state.discovered.add('b'); state.discovered.add('c'); state.discovered.add('d');
+state.factions.set('raiders', -70);
+const services = new Map();
+const camera = {
+  position: { x: 0, y: 1.7, z: 0 },
+  updateMatrixWorld() {},
+  matrixWorld: { elements: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,1.7,0,1] },
+};
+const ctx = {
+  bus, state, camera,
+  time: { dt: 0.016, rawDt: 0.016, elapsed: 0, scale: 1, frame: 0, fps: 60 },
+  collision: { hasLineOfSight: () => true },
+  services,
+  get: (n) => services.get(n),
+  need: (n) => services.get(n),
+  provide: (n, a) => { services.set(n, a); return a; },
+};
+services.set('world', {
+  heightAt: () => 0, surfaceAt: () => 'dirt', biomeAt: () => 'wasteland', isSafe: () => true,
+  landmarks: [{ id: 'silo', label: 'Kettleman Grain Silo', position: { x: 60, y: 0, z: 20 }, radius: 25 }],
+});
+
+bus.on('ui:subtitle', (p) => log('SUB  ' + p.text));
+bus.on('ui:notify', (p) => log('HUD  ' + p.text));
+
+const mod = new AudioModule();
+await mod.init(ctx);
+const audio = services.get('audio');
+window.__audio__ = audio;
+window.__mod__ = mod;
+
+let raf = 0, last = performance.now();
+function frame(now) {
+  ctx.time.rawDt = ctx.time.dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  ctx.time.frame++;
+  mod.update(ctx);
+  mod.lateUpdate(ctx);
+  document.getElementById('geigerRate').textContent = `${mod.geiger.rate.toFixed(1)} cps · ${mod.engine.voices.length} voices`;
+  raf = requestAnimationFrame(frame);
+}
+
+function engage() {
+  mod._tryUnlock();
+  if (mod.engine.ready) {
+    document.getElementById('status').textContent =
+      `AUDIO ONLINE — ${mod.engine.ac.sampleRate}Hz · ${mod.engine.ids().length} patches`;
+    if (!raf) raf = requestAnimationFrame(frame);
+    build();
+  }
+}
+window.addEventListener('pointerdown', engage, { once: false });
+window.addEventListener('keydown', engage);
+
+let built = false;
+function build() {
+  if (built) return;
+  built = true;
+  const lib = document.getElementById('lib');
+  for (const id of mod.engine.ids()) {
+    const b = document.createElement('button');
+    b.textContent = id;
+    b.dataset.id = id;
+    b.onclick = () => { log('▶ ' + id); mod.engine.play(id, { duration: 4 }); };
+    lib.appendChild(b);
+  }
+  const radio = document.getElementById('radio');
+  const mk = (parent, label, fn, hot) => {
+    const b = document.createElement('button');
+    b.textContent = label; b.onclick = fn; if (hot) b.className = 'hot';
+    parent.appendChild(b); return b;
+  };
+  mk(radio, 'POWER', () => log('RADIO ' + (audio.radio.toggle() ? 'ON' : 'OFF')), true);
+  for (const s of audio.radio.stations) mk(radio, s.label, () => { audio.radio.on(); audio.radio.select(s.id); });
+  mk(radio, 'NEXT ▸', () => audio.radio.next());
+  mk(radio, '◂ PREV', () => audio.radio.prev());
+
+  const env = document.getElementById('env');
+  for (const e of ['wasteland', 'interior', 'duct', 'cave', 'room']) mk(env, e, () => { audio.setEnvironment(e); log('env ' + e); });
+
+  const amb = document.getElementById('amb');
+  for (const a of ['wasteland', 'ruins', 'interior', 'metro', 'cave', 'night', 'storm', 'silence'])
+    mk(amb, a, () => { audio.setAmbience(a); log('ambience ' + a); });
+  mk(amb, 'AUTO', () => { audio.setAmbience(null); log('ambience auto'); });
+}
+
+document.getElementById('vol').oninput = (e) => audio.setMasterVolume(+e.target.value);
+document.getElementById('muffle').oninput = (e) => audio.setMuffled(+e.target.value);
+document.getElementById('geiger').oninput = (e) => {
+  const v = +e.target.value;
+  mod.geiger.force(v <= 0 ? null : v);
+};
+document.getElementById('filter').oninput = (e) => {
+  const f = e.target.value.toLowerCase();
+  for (const b of document.querySelectorAll('#lib button')) {
+    b.style.display = b.dataset.id.toLowerCase().includes(f) ? '' : 'none';
+  }
+};
+document.getElementById('all').onclick = () => {
+  const f = document.getElementById('filter').value;
+  const ids = mod.engine.ids().filter((i) => i.includes(f) && !i.startsWith('amb.') && !i.startsWith('music.'));
+  ids.forEach((id, i) => setTimeout(() => { log(`▶ ${i + 1}/${ids.length} ${id}`); mod.engine.play(id, {}); }, i * 950));
+};
+</script>
+</body>
+</html>

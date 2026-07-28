@@ -1,0 +1,34 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Review captures. Every harness run writes a new review/round-N/ directory of
+# 1600x900 PNGs; ~97 rounds is well over 100MB. The final round is committed as
+# evidence (see the negated rules below) and everything else is disposable —
+# regenerate with `node tools/shoot.mjs`.
+review/*
+!review/RUBRIC.md
+!review/round-97/
+!review/round-5/
+review/round-5/*
+!review/round-5/CRITIQUE-environment.md
+!review/round-5/CRITIQUE-ui.md
+
+# Editors / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log
+
+# Stray agent verification output
+out/
