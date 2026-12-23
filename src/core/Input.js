@@ -10,7 +10,8 @@ const DEFAULT_BINDINGS = {
   right: ['KeyD', 'ArrowRight'],
   jump: ['Space'],
   sprint: ['ShiftLeft', 'ShiftRight'],
-  crouch: ['ControlLeft', 'KeyC'],
+  // Never bind Ctrl: Ctrl+W closes the browser tab, and the page cannot stop it.
+  crouch: ['KeyC'],
   use: ['KeyE'],
   reload: ['KeyR'],
   pipboy: ['Tab'],
@@ -44,7 +45,7 @@ export class Input {
     this.keys = new Set();
     this.mouse = { dx: 0, dy: 0, wheel: 0, left: false, right: false, middle: false };
     this.locked = false;
-    this.sensitivity = 0.0022;
+    this.sensitivity = 0.0020;
     this.invertY = false;
     this.enabled = true;
 
@@ -70,7 +71,7 @@ export class Input {
     this._codeMap = codeToActions();
 
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Tab') e.preventDefault();
+      if (e.code === 'Tab' || (this.locked && (e.code === 'Space' || e.altKey))) e.preventDefault();
       if (e.repeat) return;
       this.keys.add(e.code);
       for (const a of this._codeMap.get(e.code) ?? []) {
@@ -123,7 +124,18 @@ export class Input {
   }
 
   requestLock() {
-    this.dom.requestPointerLock?.();
+    // Chrome refuses a re-lock for about a second after Esc, and headless or
+    // embedded documents refuse outright. Both arrive as a rejected promise,
+    // which is routine and must never surface as an error. Raw input first:
+    // OS pointer acceleration makes a shooter impossible to build aim on.
+    const dom = this.dom;
+    const swallow = () => {};
+    try {
+      const p = dom.requestPointerLock?.({ unadjustedMovement: true });
+      p?.catch?.((err) => {
+        if (err?.name === 'NotSupportedError') dom.requestPointerLock?.()?.catch?.(swallow);
+      });
+    } catch { /* older signature */ }
   }
 
   exitLock() {

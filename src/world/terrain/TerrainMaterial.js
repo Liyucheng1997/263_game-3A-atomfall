@@ -1,295 +1,207 @@
 import * as THREE from 'three';
-import { defaultLayerPalette } from './SplatMaps.js';
 import { HM_HALF } from './HeightField.js';
+import { ROCK_LAYER } from './GroundForge.js';
 
 /**
  * The ground shader.
  *
- * Built by extending `MeshStandardMaterial` through `onBeforeCompile`, so the
- * terrain keeps three's real PBR lighting, shadow reception, IBL and fog — we
- * only replace how albedo, roughness and the normal are produced.
+ * Extends `MeshStandardMaterial`, so lighting, cascades and IBL are three's
+ * own; only albedo, roughness, occlusion and the normal are replaced.
  *
- * What it does that a plain splat shader does not:
- *
- *  - **Triplanar projection.** Cliff faces get correctly-oriented detail
- *    instead of vertically-smeared top-down UVs.
- *  - **Height-map blending.** Layers are blended by `max(weight + layerHeight)`
- *    with a narrow depth window, so gravel interlocks into the gaps between
- *    mud slabs instead of cross-dissolving with it. This is the single biggest
- *    contributor to ground that looks like ground.
- *  - **Three detail scales + a map-sized macro field.** Fine (0.6/m), mid
- *    (0.12/m) and coarse (0.02/m) plus a non-repeating macro texture stretched
- *    over the whole 1600 m map. No scale is dominant, so the eye finds no tile.
- *  - **Derivative bump.** The blended layer height drives a screen-space
- *    gradient normal perturbation — cracks and pebbles catch the low sun.
- *  - **Distance fade.** Fine detail and bump fade out past ~90 m, which kills
- *    specular shimmer on distant slopes and buys back fill rate.
+ *  - Splat weights pick the three strongest of eight surfaces per pixel. Each
+ *    is sampled twice at decorrelated offsets chosen by low-frequency noise, so
+ *    no repeat is ever visible, and once more at 1/5 scale so there is still
+ *    structure at 60 m.
+ *  - Surfaces interlock by height: gravel fills the cracks between mud plates.
+ *  - Slope (from the geometry *and* the relief) turns any surface into cliff
+ *    rock, triplanar-projected and stained by warped sedimentary bands in world
+ *    height — which is what makes a mountain read as geology.
+ *  - One-step parallax lifts pebbles and plates off the plane near the feet.
  */
-
 export const MATERIAL_TUNING = {
-  // Repeats per metre. The fine octave deliberately covers 2.5 m per tile, not
-  // 1.6 m: pushed any finer, its texels fall below a pixel at walking distance
-  // and mip filtering cannot save it from stippling.
-  fineScale: 0.40,
-  midScale: 0.105,
-  coarseScale: 0.0205,
-  blendSharp: 0.26,       // how strongly layer height biases the blend
-  blendDepth: 0.34,       // width of the transition band; must exceed the
-                          // per-pixel swing of the blend height or the ground
-                          // dithers instead of interlocking
-  bumpScale: 0.45,
-  fadeNear: 14,
-  fadeFar: 58,
-  macroScale: 1 / (HM_HALF * 2),
-  // How hard the 200 m macro field pushes on layer *weights*. Brightness
-  // modulation alone never changes which surface you are looking at, so the
-  // ground had no patch structure at all; this is what gives it one.
-  macroBias: 0.30,
+  tile: 1 / 3.0,
+  farTile: 1 / 16.0,
+  rockTile: 1 / 6.5,
+  blendDepth: 0.20,
+  normal: 1.0,
 };
 
-export function createTerrainMaterial({ splat0, splat1, detail, detailB, macro, anisotropy = 4 }) {
-  const palette = defaultLayerPalette();
+export const GLSL_GROUND_COMMON = /* glsl */`
+  precision highp sampler2DArray;
+  uniform sampler2DArray uGA;
+  uniform sampler2DArray uGS;
+  uniform sampler2D uMacro;
+  vec3 gLin( vec3 c ) { return c * ( c * ( c * 0.305306011 + 0.682171111 ) + 0.012522878 ); }
 
-  detail.anisotropy = anisotropy;
-  if (detailB) detailB.anisotropy = anisotropy;
+  vec3 strata( vec3 p, vec4 mac ) {
+    float y = p.y + ( mac.r - 0.5 ) * 46.0 + ( mac.g - 0.5 ) * 15.0;
+    float b1 = texture2D( uMacro, vec2( y * 0.0109, 0.13 ) ).g;
+    float b2 = texture2D( uMacro, vec2( y * 0.0410, 0.57 ) ).r;
+    float b3 = texture2D( uMacro, vec2( y * 0.1330, 0.83 ) ).g;
+    float t = b1 * 0.55 + b2 * 0.33 + b3 * 0.20;
+    vec3 c = mix( vec3( 0.52, 0.275, 0.165 ), vec3( 0.69, 0.485, 0.325 ), smoothstep( 0.34, 0.54, t ) );
+    c = mix( c, vec3( 0.80, 0.69, 0.545 ), smoothstep( 0.56, 0.70, t ) );
+    c = mix( c, vec3( 0.36, 0.215, 0.175 ), smoothstep( 0.60, 0.74, b3 ) * 0.6 );
+    return c;
+  }
+`;
 
+export function createTerrainMaterial({ splat0, splat1, ground, macro }) {
+  const T = MATERIAL_TUNING;
   const uniforms = {
     uSplat0: { value: splat0 },
     uSplat1: { value: splat1 },
-    uDetail: { value: detail },
-    uDetailB: { value: detailB ?? detail },
+    uGA: { value: ground.albedo },
+    uGS: { value: ground.surface },
     uMacro: { value: macro },
-    uLayerA: { value: palette.map((p) => new THREE.Vector3(p.a.r, p.a.g, p.a.b)) },
-    uLayerB: { value: palette.map((p) => new THREE.Vector3(p.b.r, p.b.g, p.b.b)) },
-    uLayerP: { value: palette.map((p) => new THREE.Vector4(p.rough, p.scale, p.macro, 0)) },
-    uLayerMix: { value: palette.map((p) => new THREE.Vector4(...p.mix)) },
     uMapHalf: { value: HM_HALF },
-    uFineScale: { value: MATERIAL_TUNING.fineScale },
-    uMidScale: { value: MATERIAL_TUNING.midScale },
-    uCoarseScale: { value: MATERIAL_TUNING.coarseScale },
-    uBlendSharp: { value: MATERIAL_TUNING.blendSharp },
-    uBlendDepth: { value: MATERIAL_TUNING.blendDepth },
-    uBumpScale: { value: MATERIAL_TUNING.bumpScale },
-    uFade: { value: new THREE.Vector2(MATERIAL_TUNING.fadeNear, MATERIAL_TUNING.fadeFar) },
-    uMacroScale: { value: MATERIAL_TUNING.macroScale },
-    uMacroBias: { value: MATERIAL_TUNING.macroBias },
+    uTile: { value: T.tile },
+    uFarTile: { value: T.farTile },
+    uRockTile: { value: T.rockTile },
+    uBlendDepth: { value: T.blendDepth },
+    uNormalGain: { value: T.normal },
+    uWet: { value: 0 },
   };
 
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 1.0,
-    metalness: 0.0,
-    vertexColors: true,
-    dithering: true,
-  });
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true });
   mat.name = 'world:terrain';
   mat.userData.uniforms = uniforms;
 
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-
-    // ------------------------------------------------------------- vertex
     shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        /* glsl */`
-        #include <common>
-        varying vec3 vWPos;
-        varying vec3 vWNrm;
-        `
-      )
-      .replace(
-        '#include <begin_vertex>',
-        /* glsl */`
+      .replace('#include <common>', '#include <common>\n varying vec3 vWPos;\n varying vec3 vWNrm;')
+      .replace('#include <begin_vertex>', /* glsl */`
         #include <begin_vertex>
         vWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
-        vWNrm = normalize( mat3( modelMatrix ) * objectNormal );
-        `
-      );
+        vWNrm = normalize( mat3( modelMatrix ) * objectNormal );`);
 
-    // ----------------------------------------------------------- fragment
     shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        /* glsl */`
+      .replace('#include <common>', /* glsl */`
         #include <common>
         varying vec3 vWPos;
         varying vec3 vWNrm;
-
         uniform sampler2D uSplat0;
         uniform sampler2D uSplat1;
-        uniform sampler2D uDetail;
-        uniform sampler2D uDetailB;
-        uniform sampler2D uMacro;
-        uniform vec3  uLayerA[8];
-        uniform vec3  uLayerB[8];
-        uniform vec4  uLayerP[8];
-        uniform vec4  uLayerMix[8];
-        uniform float uMapHalf;
-        uniform float uFineScale;
-        uniform float uMidScale;
-        uniform float uCoarseScale;
-        uniform float uBlendSharp;
-        uniform float uBlendDepth;
-        uniform float uBumpScale;
-        uniform vec2  uFade;
-        uniform float uMacroScale;
-        uniform float uMacroBias;
+        uniform float uMapHalf, uTile, uFarTile, uRockTile, uBlendDepth, uNormalGain, uWet;
+        ${GLSL_GROUND_COMMON}
 
-        vec4 wTriplanar( sampler2D t, vec3 p, float s, vec3 b ) {
-          return texture2D( t, p.zy * s ) * b.x
-               + texture2D( t, p.xz * s ) * b.y
-               + texture2D( t, p.xy * s ) * b.z;
+        struct GS { vec3 c; float h; vec2 n; float r; float ao; };
+
+        vec2 gOff( float i ) { return fract( sin( vec2( i * 127.1, i * 311.7 ) ) * 43758.5453 ); }
+
+        GS gSample( float layer, vec2 uv, vec2 dx, vec2 dy, float variant ) {
+          float l = variant * 7.0, i = floor( l ), f = smoothstep( 0.28, 0.72, l - i );
+          vec2 ua = uv + gOff( i ), ub = uv + gOff( i + 1.0 );
+          vec4 a = textureGrad( uGA, vec3( ua, layer ), dx, dy ), b = textureGrad( uGA, vec3( ub, layer ), dx, dy );
+          vec4 p = textureGrad( uGS, vec3( ua, layer ), dx, dy ), q = textureGrad( uGS, vec3( ub, layer ), dx, dy );
+          f = clamp( smoothstep( 0.0, 1.0, f + ( b.a - a.a ) * 0.8 * f * ( 1.0 - f ) * 4.0 ), 0.0, 1.0 );
+          a = mix( a, b, f ); p = mix( p, q, f );
+          return GS( gLin( a.rgb ), a.a, p.rg * 2.0 - 1.0, p.b, p.a );
         }
-        `
-      )
-      .replace(
-        '#include <map_fragment>',
-        /* glsl */`
-        vec3 gWP = vWPos;
-        vec2 gSuv = ( gWP.xz + uMapHalf ) / ( uMapHalf * 2.0 );
+      `)
+      .replace('#include <map_fragment>', /* glsl */`
+        vec3 gP = vWPos;
+        vec3 gN = normalize( vWNrm );
+        float gDist = length( gP - cameraPosition );
+        vec4 gMac = texture2D( uMacro, gP.xz * 0.000625 + 0.5 );
+        vec4 gMid = texture2D( uMacro, gP.xz * 0.0131 );
+        vec4 gLow = texture2D( uMacro, gP.zx * 0.061 );
 
-        vec4 gS0 = texture2D( uSplat0, gSuv );
-        vec4 gS1 = texture2D( uSplat1, gSuv );
-        float gW[8];
-        gW[0] = gS0.r; gW[1] = gS0.g; gW[2] = gS0.b; gW[3] = gS0.a;
-        gW[4] = gS1.r; gW[5] = gS1.g; gW[6] = gS1.b; gW[7] = gS1.a;
+        // Break the 1.5 m splat grid before it is ever seen.
+        vec2 gSuv = ( gP.xz + ( gLow.rg - 0.5 ) * 5.5 + ( gMid.rg - 0.5 ) * 9.0 + uMapHalf ) / ( uMapHalf * 2.0 );
+        vec4 gS0 = texture2D( uSplat0, gSuv ), gS1 = texture2D( uSplat1, gSuv );
+        // Roads keep their own crisp edge.
+        gS1.g = texture2D( uSplat1, ( gP.xz + ( gLow.rg - 0.5 ) * 1.2 + uMapHalf ) / ( uMapHalf * 2.0 ) ).g;
+        // Three strongest layers. Written out flat on purpose: the obvious loop
+        // over a weight array sends one common D3D driver's optimiser into a
+        // minutes-long compile.
+        float gi0 = 0.0, gi1 = 0.0, gi2 = 0.0, gw0 = - 1.0, gw1 = - 1.0, gw2 = - 1.0;
+        #define G_PICK( w, i ) if ( w > gw0 ) { gw2 = gw1; gi2 = gi1; gw1 = gw0; gi1 = gi0; gw0 = w; gi0 = i; } else if ( w > gw1 ) { gw2 = gw1; gi2 = gi1; gw1 = w; gi1 = i; } else if ( w > gw2 ) { gw2 = w; gi2 = i; }
+        G_PICK( gS0.r, 0.0 ) G_PICK( gS0.g, 1.0 ) G_PICK( gS0.b, 2.0 ) G_PICK( gS0.a, 3.0 )
+        G_PICK( gS1.r, 4.0 ) G_PICK( gS1.g, 5.0 ) G_PICK( gS1.b, 6.0 ) G_PICK( gS1.a, 7.0 )
 
-        // Triplanar blend weights, biased hard toward the dominant axis so flat
-        // ground pays almost nothing for the other two projections.
-        vec3 gBl = abs( vWNrm );
-        gBl = pow( gBl, vec3( 5.0 ) );
-        gBl /= max( 1e-4, gBl.x + gBl.y + gBl.z );
+        vec2 gUv = gP.xz * uTile;
+        vec2 gDx = dFdx( gUv ), gDy = dFdy( gUv );
+        float gVar = gLow.b * 0.7 + gMid.r * 0.6;
 
-        float gDist = length( gWP - cameraPosition );
-        float gDetFade = 1.0 - smoothstep( uFade.x, uFade.y, gDist );
+        // One-step parallax along the view ray, near the eye only.
+        // (Straight-line code: sampling inside a loop inside a branch here is
+        // what one D3D optimiser cannot digest.)
+        float gNear = 1.0 - smoothstep( 5.0, 15.0, gDist );
+        vec3 gVd = normalize( cameraPosition - gP );
+        float gPl = gVar * 7.0, gPi = floor( gPl );
+        float gPh = mix( textureGrad( uGA, vec3( gUv + gOff( gPi ), gi0 ), gDx, gDy ).a,
+                         textureGrad( uGA, vec3( gUv + gOff( gPi + 1.0 ), gi0 ), gDx, gDy ).a, smoothstep( 0.28, 0.72, gPl - gPi ) );
+        gUv += gVd.xz / ( gVd.y + 0.35 ) * ( gPh - 0.55 ) * 0.034 * gNear;
 
-        // The mid octave comes from a *second* tile with incommensurate Worley
-        // cells. Three zooms of one texture are perfectly correlated: they add
-        // contrast, never shape, and the ground reads as wallpaper.
-        vec4 gDF = wTriplanar( uDetail, gWP, uFineScale, gBl );
-        vec4 gDM = wTriplanar( uDetailB, gWP, uMidScale, gBl );
-        vec4 gDC = texture2D( uDetailB, gWP.xz * uCoarseScale );
-        vec4 gMacro = texture2D( uMacro, gWP.xz * uMacroScale + 0.5 );
+        GS g0 = gSample( gi0, gUv, gDx, gDy, gVar );
+        GS g1 = gSample( gi1, gUv, gDx, gDy, gVar );
+        GS g2 = gSample( gi2, gUv, gDx, gDy, gVar );
+        float h0 = gw0 + g0.h * 0.42, h1 = gw1 + g1.h * 0.42, h2 = gw2 + g2.h * 0.42;
+        h1 = gw1 < 0.03 ? - 1.0 : h1; h2 = gw2 < 0.03 ? - 1.0 : h2;
+        float gm = max( h0, max( h1, h2 ) ) - uBlendDepth;
+        vec3 gb = max( vec3( h0, h1, h2 ) - gm, 0.0 ); gb /= ( gb.x + gb.y + gb.z );
+        vec3 gC = g0.c * gb.x + g1.c * gb.y + g2.c * gb.z;
+        vec2 gNt = g0.n * gb.x + g1.n * gb.y + g2.n * gb.z;
+        float gR = g0.r * gb.x + g1.r * gb.y + g2.r * gb.z;
+        float gAO = g0.ao * gb.x + g1.ao * gb.y + g2.ao * gb.z;
+        float gH = g0.h * gb.x + g1.h * gb.y + g2.h * gb.z;
 
-        // Fine octave dissolves into the mid octave with distance.
-        gDF = mix( gDM, gDF, gDetFade );
+        // Large-scale echo of the same surface: structure that survives distance.
+        vec2 gFuv = gP.xz * uFarTile;
+        vec4 gFa = texture( uGA, vec3( gFuv, gi0 ) ), gFs = texture( uGS, vec3( gFuv, gi0 ) );
+        float gFar = smoothstep( 4.0, 45.0, gDist );
+        gC *= mix( 1.0, 0.62 + 0.76 * gFa.a, 0.30 + 0.45 * gFar );
+        gNt = mix( gNt, gNt * 0.55 + ( gFs.rg * 2.0 - 1.0 ) * 0.75, gFar );
 
-        // Screen-space derivatives are taken here, in straight-line code
-        // before any loop. Taking them after the blend loop is formally
-        // undefined on D3D (warning X3595) and is a candidate for the
-        // vertical smearing seen in review.
-        vec3 gDpx = dFdx( gWP );
-        vec3 gDpy = dFdy( gWP );
-        float gRelief = dot( gDF, vec4( 0.34, 0.34, 0.28, 0.04 ) );
-        float gRdx = dFdx( gRelief );
-        float gRdy = dFdy( gRelief );
-
-        // Two heights per layer, and they do different jobs.
-        //
-        //   gBH  the *blend* height, taken from the mid and coarse octaves
-        //        only. Blending on the fine octave would flip the winning
-        //        layer from pixel to pixel and dither the ground into static;
-        //        the transition has to wander at the decimetre scale, not the
-        //        texel scale.
-        //   gH   the *shading* height, which carries the fine octave and is
-        //        what drives within-layer colour, roughness and the bump.
-        // Three heights per layer, each with a different job. Getting these
-        // mixed up is what turns ground into television static:
-        //
-        //   gBH  BLEND height — mid and coarse octaves only. Deciding which
-        //        layer wins on a per-texel signal makes the winner flip from
-        //        pixel to pixel, which is exactly the salt-and-pepper failure.
-        //        The boundary has to wander at the decimetre scale.
-        //   gCH  COLOUR height — same coarse signal, so within-layer colour
-        //        variation is patchy rather than speckled.
-        //   gH   SHADING height — carries the fine octave, at low amplitude
-        //        and faded out with distance. Only roughness and the
-        //        derivative bump read it, and both are attenuated too.
-        float gH[8];
-        float gV[8];
-        float gC[8];
-        float gMax = -1e9;
-        for ( int i = 0; i < 8; i ++ ) {
-          vec4 mw = uLayerMix[ i ];
-          float mnorm = max( 0.001, mw.x + mw.y + mw.z + mw.w );
-          float hMid = dot( gDM, mw ) / mnorm;
-          float hFine = dot( gDF, mw ) / mnorm;
-          // Coarse mottle drifts the boundary at the ten-metre scale so blend
-          // seams never follow the splat texel grid.
-          float gBH = mix( hMid, hMid * ( 0.62 + 0.8 * gDC.a ), 0.5 );
-          gC[ i ] = gBH;
-          gH[ i ] = mix( hMid, hFine, 0.45 * gDetFade );
-          // Macro noise biases the *weight*, not just the brightness, so a
-          // 200 m patch flips which surface wins instead of merely dimming it.
-          float macroSel = ( i < 4 ? gMacro.r : gMacro.g ) - 0.5;
-          float v = gW[ i ] + gBH * uBlendSharp
-            + macroSel * uMacroBias * uLayerP[ i ].z * step( 0.004, gW[ i ] );
-          gV[ i ] = v;
-          gMax = max( gMax, v );
+        // ------------------------------------------------------------- cliff
+        float gSlope = 1.0 - gN.y;
+        float gRockW = smoothstep( 0.115, 0.30, gSlope + ( gMid.g - 0.5 ) * 0.16 + ( gLow.r - 0.5 ) * 0.09 - gb.x * step( abs( gi0 - 5.0 ), 0.1 ) );
+        gRockW = clamp( gRockW + ( gRockW * ( 1.0 - gRockW ) ) * 2.4 * ( 0.52 - gH ), 0.0, 1.0 );
+        vec3 gRn = vec3( 0.0 );
+        if ( gRockW > 0.002 ) {
+          vec3 bw = pow( abs( gN ), vec3( 6.0 ) ); bw /= bw.x + bw.y + bw.z;
+          vec3 q = gP * uRockTile, qf = gP * 0.0235;
+          vec4 ax = texture( uGA, vec3( q.zy, 8.0 ) ), ay = texture( uGA, vec3( q.xz, 8.0 ) ), az = texture( uGA, vec3( q.xy, 8.0 ) );
+          vec4 sx = texture( uGS, vec3( q.zy, 8.0 ) ), sy = texture( uGS, vec3( q.xz, 8.0 ) ), sz = texture( uGS, vec3( q.xy, 8.0 ) );
+          vec4 fx = texture( uGA, vec3( qf.zy, 8.0 ) ), fy = texture( uGA, vec3( qf.xz, 8.0 ) ), fz = texture( uGA, vec3( qf.xy, 8.0 ) );
+          vec4 ux = texture( uGS, vec3( qf.zy, 8.0 ) ), uy = texture( uGS, vec3( qf.xz, 8.0 ) ), uz = texture( uGS, vec3( qf.xy, 8.0 ) );
+          vec4 ra = ax * bw.x + ay * bw.y + az * bw.z, rf = fx * bw.x + fy * bw.y + fz * bw.z;
+          vec4 rs = sx * bw.x + sy * bw.y + sz * bw.z, uf = ux * bw.x + uy * bw.y + uz * bw.z;
+          vec2 nx = ( sx.rg - 0.5 ) * 2.0 + ( ux.rg - 0.5 ) * 2.6, ny = ( sy.rg - 0.5 ) * 2.0 + ( uy.rg - 0.5 ) * 2.6, nz = ( sz.rg - 0.5 ) * 2.0 + ( uz.rg - 0.5 ) * 2.6;
+          gRn = vec3( 0.0, nx.y, nx.x ) * bw.x + vec3( ny.x, 0.0, ny.y ) * bw.y + vec3( nz.x, nz.y, 0.0 ) * bw.z;
+          vec3 st = strata( gP, gMid );
+          vec3 rc = gLin( st ) * ( 0.40 + 0.95 * dot( gLin( ra.rgb ), vec3( 0.4 ) ) * 2.2 ) * ( 0.45 + 0.80 * rf.a );
+          // Dust settles on every ledge.
+          float ledge = smoothstep( 0.25, 0.85, gN.y + gRn.y * 0.35 + rf.a * 0.2 );
+          rc = mix( rc, gC * 0.92, ledge * 0.38 );
+          gC = mix( gC, rc, gRockW );
+          gR = mix( gR, rs.b, gRockW );
+          gAO = mix( gAO, rs.a * mix( 1.0, uf.a, 0.6 ), gRockW );
         }
 
-        float gThr = gMax - uBlendDepth;
-        float gTot = 0.0;
-        vec3 gAlbedo = vec3( 0.0 );
-        float gRough = 0.0;
-        float gBumpStrength = 0.0;
-        for ( int i = 0; i < 8; i ++ ) {
-          float b = max( gV[ i ] - gThr, 0.0 );
-          gTot += b;
-          vec3 col = mix( uLayerA[ i ], uLayerB[ i ], smoothstep( 0.24, 0.80, gC[ i ] ) );
-          gAlbedo += col * b;
-          gRough += uLayerP[ i ].x * b;
-          gBumpStrength += uLayerP[ i ].z * b;
-        }
-        float gInv = 1.0 / max( 1e-5, gTot );
-        gAlbedo *= gInv;
-        gRough *= gInv;
-        gBumpStrength *= gInv;
-
-        // Macro variation: three scales of tint drift so no hillside repeats.
-        // All of it is low frequency; the fine octave contributes a few per
-        // cent at arm's length and nothing at all past the fade distance.
-        float gMv = gMacro.r * 0.6 + gMacro.g * 0.4;
-        float gFineNeutral = mix( 0.5, gDF.r, gDetFade );
-        gAlbedo *= 0.86 + 0.28 * gMv;
-        gAlbedo *= 0.94 + 0.12 * gDC.a;
-        gAlbedo *= 0.97 + 0.06 * gFineNeutral;
-        gAlbedo *= mix( vec3( 1.0 ), vec3( 1.07, 1.00, 0.90 ), ( gMacro.b - 0.35 ) * 0.9 );
-
-        diffuseColor = vec4( gAlbedo, opacity );
-        `
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        /* glsl */`
-        // Multiply by the shading relief so crack floors read glossier than the
-        // slab tops that shed the dust — a flat roughness is a flat surface.
-        float roughnessFactor = clamp( gRough * ( 0.74 + 0.44 * gFineNeutral ), 0.06, 1.0 );
-        `
-      )
-      .replace(
-        '#include <normal_fragment_maps>',
-        /* glsl */`
+        // Regional tint, three incommensurate scales.
+        gC *= 0.80 + 0.40 * mix( gMac.r, gMid.r, 0.45 );
+        gC *= mix( vec3( 1.0 ), vec3( 1.12, 0.985, 0.86 ), clamp( ( gMac.b - 0.35 ) * 1.3, 0.0, 1.0 ) );
+        diffuseColor = vec4( gC, 1.0 );
+      `)
+      .replace('#include <color_fragment>', 'diffuseColor.rgb *= mix( vec3( 1.0 ), vColor.rgb, 0.35 );')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp( gR, 0.05, 1.0 );')
+      .replace('#include <normal_fragment_maps>', /* glsl */`
         {
-          // Derivatives were taken in straight-line code above; only the
-          // strength is layer-dependent, and that is a plain multiply.
-          vec3 r1 = cross( gDpy, normal );
-          vec3 r2 = cross( normal, gDpx );
-          float det = dot( gDpx, r1 );
-          vec3 grad = sign( det ) * ( gRdx * r1 + gRdy * r2 );
-          float k = uBumpScale * gDetFade * ( 0.5 + gBumpStrength );
-          normal = normalize( abs( det ) * normal - k * grad );
+          vec3 flatN = normalize( gN + vec3( gNt.x, 0.0, gNt.y ) * uNormalGain );
+          vec3 rockN = normalize( gN + gRn * 0.95 );
+          vec3 wn = normalize( mix( flatN, rockN, gRockW ) );
+          normal = normalize( ( viewMatrix * vec4( wn, 0.0 ) ).xyz );
         }
-        `
-      );
-
-    mat.userData.shader = shader;
+      `)
+      .replace('#include <aomap_fragment>', /* glsl */`
+        reflectedLight.indirectDiffuse *= gAO;
+        reflectedLight.indirectSpecular *= gAO;
+        reflectedLight.directDiffuse *= mix( 1.0, gAO, 0.35 );
+      `);
   };
-
-  // Distinct cache key so three does not share a program with other standard
-  // materials that happen to have the same defines.
-  mat.customProgramCacheKey = () => 'atomfall-terrain-v1';
-
+  mat.customProgramCacheKey = () => 'atomfall-terrain-v4';
   return mat;
 }

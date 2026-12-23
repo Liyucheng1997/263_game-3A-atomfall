@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLSL_HASH } from './shaders/Common.js';
 import { GLSL_SKY, GLSL_SKY_UNIFORMS } from './shaders/SkyCommon.js';
 import { cloudNoiseTexture } from './NoiseTextures.js';
+import { GLSL_CLOUD_MAP } from './CloudDome.js';
 
 /**
  * The sky dome.
@@ -20,38 +21,18 @@ import { cloudNoiseTexture } from './NoiseTextures.js';
  */
 export class Sky {
   /** @param {object} skyUniforms shared block from `makeSkyUniforms()` */
-  constructor(skyUniforms) {
+  constructor(skyUniforms, cloudOut) {
     this.noise = cloudNoiseTexture();
 
     /** Sky-only uniforms. The scattering block is shared by reference. */
     this.uniforms = {
       ...skyUniforms,
+      ...cloudOut,
       tNoise: { value: this.noise },
       uTime: { value: 0 },
-      uCloudOrigin: { value: new THREE.Vector2() },
-
       uSunDiscSize: { value: 0.999955 },  // cos(angular radius); larger = smaller sun
       uSunDiscGain: { value: 26.0 },
       uAureole: { value: 1.0 },
-
-      // Cover is a *threshold* into `deck()`, whose output has mean 0.50 and
-      // sd 0.07 (measured against the baked atlas — max is 0.79). Anything
-      // above ~0.62 is a permanently cloudless sky. These defaults mirror
-      // `WEATHER_BASE`; `_applyWeather` overwrites them every frame anyway.
-      uCirrusCover: { value: 0.40 },
-      uCirrusScale: { value: 0.00030 },
-      uCirrusHeight: { value: 3400.0 },
-      uCirrusOpacity: { value: 0.45 },
-
-      uStratusCover: { value: 0.48 },
-      uStratusScale: { value: 0.00013 },
-      uStratusHeight: { value: 1150.0 },
-      uStratusOpacity: { value: 0.38 },
-      uStratusDark: { value: 0.44 },
-
-      uCloudLit: { value: new THREE.Color(1.0, 0.95, 0.87) },
-      uCloudShadow: { value: new THREE.Color(0.30, 0.28, 0.28) },
-      uWind: { value: new THREE.Vector2(1.0, 0.34) },
 
       uStars: { value: 1.0 },
       uMoonDirection: { value: new THREE.Vector3(0.3, 0.5, 0.8) },
@@ -79,22 +60,12 @@ export class Sky {
         ${GLSL_SKY_UNIFORMS}
         uniform sampler2D tNoise;
         uniform float uTime;
-        uniform vec2  uCloudOrigin;
+        uniform sampler2D tCloudA;
+        uniform sampler2D tCloudB;
+        uniform float uCloudMix;
         uniform float uSunDiscSize;
         uniform float uSunDiscGain;
         uniform float uAureole;
-        uniform float uCirrusCover;
-        uniform float uCirrusScale;
-        uniform float uCirrusHeight;
-        uniform float uCirrusOpacity;
-        uniform float uStratusCover;
-        uniform float uStratusScale;
-        uniform float uStratusHeight;
-        uniform float uStratusOpacity;
-        uniform float uStratusDark;
-        uniform vec3  uCloudLit;
-        uniform vec3  uCloudShadow;
-        uniform vec2  uWind;
         uniform float uStars;
         uniform vec3  uMoonDirection;
         uniform float uMoonGain;
@@ -105,33 +76,7 @@ export class Sky {
         ${GLSL_HASH}
         ${GLSL_SKY}
 
-        /**
-         * One cloud deck. Returns (density, sunward density) so the caller can
-         * fake self-shadowing without a second march.
-         */
-        vec2 deck(vec3 dir, float height, float scale, float detailMul, float windMul) {
-          float ny = max(dir.y, 0.010);
-          float t = min(height / ny, 260000.0);
-          vec2 p = (uCloudOrigin + dir.xz * t) * scale;
-          vec2 drift = uWind * uTime * 0.0016 * windMul;
-
-          // Three octaves at deliberately incommensurate scales. A single
-          // texture fetch tiles visibly on a skydome — the repeat marches out
-          // toward the horizon and reads as wallpaper. Beating three
-          // non-harmonic frequencies pushes the visible repeat past the haze.
-          vec4 n1 = texture2D(tNoise, p * 0.37 + drift);
-          vec2 warp = (n1.zw - 0.5) * 0.34;
-          float a = n1.r;
-          float b = texture2D(tNoise, p * 0.83 + warp + drift * 1.7).r;
-          float c = texture2D(tNoise, p * 1.97 * detailMul + warp * 0.5 - drift * 2.4).g;
-          float d = a * 0.50 + b * 0.31 + c * 0.19;
-
-          // Sample toward the sun for a cheap self-shadow gradient.
-          vec2 sp = p * 0.37 + normalize(uSunDirection.xz + vec2(1e-4)) * 0.055;
-          float ds = texture2D(tNoise, sp + drift).r;
-
-          return vec2(d, ds);
-        }
+        ${GLSL_CLOUD_MAP}
 
         void main() {
           vec3 dir = normalize(vDir);
@@ -194,44 +139,12 @@ export class Sky {
           col += uSunTint * sunT * uSunDiscGain * (0.68 + 0.46 * sqrt(limb)) * discM * day;
           // Aureole: the tight forward-scattering halo dust always produces.
           col += uSunTint * sunT * pow(max(mu, 0.0), 1400.0) * 5.5 * day * uAureole;
-          col += uSunTint * sunT * pow(max(mu, 0.0), 26.0) * 0.16 * day * uAureole * uTurbidity * 0.34;
+          col += uSunTint * sunT * pow(max(mu, 0.0), 26.0) * 0.07 * day * uAureole * uTurbidity * 0.34;
 
-          // ---------------------------------------------------------- the decks
-          float above = smoothstep(-0.012, 0.075, dir.y);
-          if (above > 0.001) {
-            // Heavy dirty stratus first — it sits below the cirrus.
-            vec2 st = deck(dir, uStratusHeight, uStratusScale, 2.7, 1.0);
-            // The ramp width has to be read against the deck's actual spread:
-            // mean 0.50, sd 0.07. A 0.20 ramp is nearly three standard
-            // deviations, so alpha never gets near 1 anywhere and the deck
-            // dissolves into haze streaks. 0.12 gives cloud with edges.
-            float sa = smoothstep(uStratusCover, uStratusCover + 0.12, st.x) * uStratusOpacity;
-            float sShadow = clamp((st.y - st.x) * 2.2 + uStratusDark, 0.0, 1.0);
-            vec3 sCol = (sunLight * (0.22 + 0.90 * (1.0 - sShadow)) + zenith * 0.85)
-                      * mix(uCloudShadow, uCloudLit, 1.0 - sShadow);
-            sCol += uSunTint * sunT * pow(max(mu, 0.0), 20.0) * 0.9 * (1.0 - sShadow) * day;
-
-            vec2 ci = deck(dir, uCirrusHeight, uCirrusScale, 3.4, 1.9);
-            float ca = smoothstep(uCirrusCover, uCirrusCover + 0.17, ci.y * 0.55 + ci.x * 0.45) * uCirrusOpacity;
-            vec3 cCol = (sunLight * 1.15 + zenith * 1.0) * uCloudLit;
-
-            // Fade both into the haze near the horizon — a hard cloud edge on
-            // the skyline is the single most obvious "this is a shader" tell.
-            //
-            // This band has to be *narrow*. In a first-person vista the entire
-            // visible sky sits under roughly 25°, so a fade that only reaches
-            // full strength at 9° erases the two thirds of the dome the player
-            // can actually see and leaves a bare gradient. Cloud now survives
-            // down to about 3°, which is where a wasteland horizon lives.
-            // ("above" already gates entry to this block, so it is not applied
-            // a second time here — squaring the ramp reinstates the wide band.)
-            float horizonFade = smoothstep(-0.01, 0.055, dir.y);
-            sa *= horizonFade;
-            ca *= horizonFade;
-
-            col = mix(col, sCol, clamp(sa, 0.0, 1.0));
-            col = mix(col, cCol, clamp(ca * (1.0 - sa * 0.75), 0.0, 1.0));
-          }
+          // ------------------------------------------------- volumetric clouds
+          vec2 cuv = cloudUv(dir);
+          vec4 cloud = mix(texture2D(tCloudA, cuv), texture2D(tCloudB, cuv), uCloudMix);
+          col = col * cloud.a + cloud.rgb;
 
           // Dither. Relative, so it survives the tone curve at both ends.
           float dth = (hash12(gl_FragCoord.xy) - 0.5);
@@ -266,7 +179,6 @@ export class Sky {
   update(elapsed, camera) {
     this.uniforms.uTime.value = elapsed;
     this.mesh.position.copy(camera.position);
-    this.uniforms.uCloudOrigin.value.set(camera.position.x, camera.position.z);
   }
 
   dispose() {

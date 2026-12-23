@@ -23,6 +23,7 @@ const MODULE_MANIFEST = [
   { path: './systems/dialogue/DialogueModule.js', export: 'DialogueModule', order: 42,  label: 'INDEXING CONVERSATIONS',     provides: 'dialogue' },
   { path: './audio/AudioModule.js',          export: 'AudioModule',         order: 46,  label: 'TUNING GALAXY NEWS RADIO',   provides: 'audio' },
   { path: './ui/Hud.js',                     export: 'Hud',                 order: 60,  label: 'PROJECTING HUD',             provides: 'hud' },
+  { path: './systems/survival/SurvivalModule.js', export: 'SurvivalModule', order: 62, label: 'PACKING PROVISIONS',        provides: 'survival' },
   { path: './ui/pipboy/PipBoyModule.js',     export: 'PipBoyModule',        order: 64,  label: 'BOOTING ARMLINK 3000 MK IV', provides: 'pipboy' },
 ];
 
@@ -70,6 +71,7 @@ const MODULE_LOADERS = import.meta.glob([
   './audio/AudioModule.js',
   './ui/Hud.js',
   './ui/pipboy/PipBoyModule.js',
+  './systems/survival/SurvivalModule.js',
 ]);
 
 async function loadModules() {
@@ -104,6 +106,11 @@ async function main() {
   const container = document.getElementById('app');
   const engine = new Engine(container);
   window.__ATOMFALL__ = engine; // review harness + console debugging hook
+  // N on the boot screen discards the save; it has to be known before SURVIVAL
+  // restores one, so it round-trips through the URL.
+  engine.freshStart = new URLSearchParams(location.search).has('new');
+  // One use only: a refresh later must continue the game, not wipe it again.
+  if (engine.freshStart) history.replaceState(null, '', location.pathname + location.hash);
 
   log('SCANNING MODULE BUS...');
   const { loaded, missing } = await loadModules();
@@ -142,11 +149,25 @@ async function main() {
   progress(1);
   log('');
   log('ALL SYSTEMS NOMINAL.');
-  hintEl.innerHTML = 'CLICK TO ENGAGE NEURAL LINK &nbsp;·&nbsp; WASD MOVE &nbsp;·&nbsp; TAB ARMLINK &nbsp;·&nbsp; Q V.A.T.S. <span class="blink">_</span>';
+  const saved = !engine.freshStart && engine.get('survival')?.hasSave();
+  hintEl.innerHTML = saved
+    ? 'CLICK TO CONTINUE &nbsp;·&nbsp; PRESS N FOR A NEW GAME <span class="blink">_</span>'
+    : 'CLICK TO BEGIN &nbsp;·&nbsp; WASD MOVE &nbsp;·&nbsp; SHIFT SPRINT &nbsp;·&nbsp; MOUSE AIM AND FIRE <span class="blink">_</span>';
+
+  // Compile everything the player is about to see while the boot screen is
+  // still up. Otherwise the first look around is a slideshow.
+  const tc = performance.now();
+  await engine.warm();
+  console.info(`[boot] shaders warmed in ${Math.round(performance.now() - tc)}ms`);
 
   engine.start();
 
-  const dismiss = () => {
+  const dismiss = (e) => {
+    if (saved && e?.code === 'KeyN') {
+      engine.get('survival')?.clearSave();
+      location.search = '?new';
+      return;
+    }
     bootEl.classList.add('hidden');
     // Remove it, don't just hide it. `#boot::after` is a full-viewport
     // multiply-blended scanline layer at z-index 9000; leaving the element in

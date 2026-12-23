@@ -137,7 +137,8 @@ export class DialogueModule {
     const screenMat = new THREE.MeshStandardMaterial({
       color: 0x0b2d18, emissive: new THREE.Color(0x3bff78), emissiveIntensity: 1.55, roughness: 0.4,
     });
-    const caseMat = new THREE.MeshStandardMaterial({ color: 0x55583a, roughness: 0.86, metalness: 0.3 });
+    const forged = (id, params) => this.ctx.get('world')?.surfaces?.material?.(id, params) ?? new THREE.MeshStandardMaterial(params);
+    const caseMat = forged('metal', { color: 0x7d8263 });
     this._disposables.push(screenMat, caseMat);
 
     for (const tp of TERMINAL_PROPS) {
@@ -173,11 +174,7 @@ export class DialogueModule {
     // steel gone to rust.
     const lockMats = new Map();
     for (const lock of LOCKS) {
-      const m = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(lock.tint ?? 0x6b543c),
-        roughness: lock.roughness ?? 0.88,
-        metalness: lock.metalness ?? 0.32,
-      });
+      const m = forged('metal', { color: new THREE.Color(lock.tint ?? 0x6b543c).multiplyScalar(1.25) });
       lockMats.set(lock.id, m);
       this._disposables.push(m);
     }
@@ -206,7 +203,7 @@ export class DialogueModule {
       });
     }
 
-    const propMat = new THREE.MeshStandardMaterial({ color: 0x8a7440, roughness: 0.8, metalness: 0.55 });
+    const propMat = forged('metal', { color: 0xa08650 });
     this._disposables.push(propMat);
     for (const p of PROPS) {
       const pos = this._place(p.offset);
@@ -368,6 +365,7 @@ export class DialogueModule {
       openLock: (lockDef) => this.openLock(lockDef),
       addInteractable: (def) => this.addInteractable(def),
       removeInteractable: (id) => this.removeInteractable(id),
+      interactable: (id) => this.interactables.find((e) => e.id === id) ?? null,
       bark: (npcId, category) => this.barks.speak(npcId, category ?? 'idle', true),
       npcs: () => [...this.graph.npcs.values()].map((n) => ({ id: n.id, name: n.name, title: n.title })),
     });

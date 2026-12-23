@@ -107,11 +107,12 @@ export class EnvironmentStory {
       console.info('[story] no landmark data from WORLD — laying the set out around spawn');
     }
 
-    // fixed light pool: the count never changes, so materials never recompile
+    // Fixed light pool. "Fixed" has to mean *visible*: three.js counts only
+    // visible lights, so toggling `visible` changes NUM_POINT_LIGHTS and
+    // recompiles every lit material in the scene. Off is intensity 0.
     for (let i = 0; i < LIGHT_POOL; i++) {
       const l = new THREE.PointLight(0xffc98a, 0, 8, 2);
       l.castShadow = false;
-      l.visible = false;
       this.root.add(l);
       this._pool.push({ light: l, owner: null });
     }
@@ -424,7 +425,7 @@ export class EnvironmentStory {
         this.ctx.bus.emit('story:ambient', { kind: 'radioStatic', position: h.world, on: false, id: s.def.id });
       }
       for (const slot of this._pool) {
-        if (slot.owner === s) { slot.owner = null; slot.light.visible = false; }
+        if (slot.owner === s) { slot.owner = null; slot.light.intensity = 0; }
       }
     }
   }
@@ -446,9 +447,8 @@ export class EnvironmentStory {
     for (let i = 0; i < this._pool.length; i++) {
       const slot = this._pool[i];
       const w = wanted[i];
-      if (!w) { slot.light.visible = false; slot.owner = null; continue; }
+      if (!w) { slot.light.intensity = 0; slot.owner = null; continue; }
       const L = slot.light;
-      L.visible = true;
       L.color.setHex(w.l.color ?? 0xffc98a);
       L.intensity = w.l.intensity ?? 1;
       L.distance = w.l.distance ?? 8;

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { FS_VERT, GLSL_HASH, GLSL_COLOR, GLSL_DEPTH } from '../shaders/Common.js';
 import { GLSL_SKY, GLSL_SKY_UNIFORMS } from '../shaders/SkyCommon.js';
+import { jitterFor } from './TemporalPass.js';
 
 /**
  * Pass 1 of the chain. Owns three jobs that all want the same depth buffer, so
@@ -22,8 +23,16 @@ import { GLSL_SKY, GLSL_SKY_UNIFORMS } from '../shaders/SkyCommon.js';
  * Exposes `.depthTexture` and `.sceneTexture` for the god-ray pass downstream.
  */
 export class AtmospherePass extends Pass {
-  constructor(scene, camera, skyUniforms) {
+  constructor(scene, camera, skyUniforms, viewCamera = null) {
     super();
+    this.viewCamera = viewCamera;
+    /** Sub-pixel camera jitter, consumed by `TemporalPass`. */
+    this.jitter = true;
+    this._frame = 0;
+    this.invViewProj = new THREE.Matrix4();
+    this.viewProjClean = new THREE.Matrix4();
+    this._projClean = new THREE.Matrix4();
+    this.volumetrics = true;
     this.scene = scene;
     this.camera = camera;
     this.needsSwap = true;
@@ -54,15 +63,17 @@ export class AtmospherePass extends Pass {
       uCameraPosition: { value: new THREE.Vector3() },
       uCameraNear: { value: 0.1 },
       uCameraFar: { value: 1000 },
+      uFrame: { value: 0 },
+      uViewProjInv: { value: new THREE.Matrix4() },
     };
 
     /** Tuning knobs, surfaced on the render service. */
     this.params = {
-      aoRadius: 1.35,
+      aoRadius: 0.95,
       aoBias: 0.045,
       aoIntensity: 1.0,
-      aoPower: 1.5,
-      aoStrength: 0.62,
+      aoPower: 1.35,
+      aoStrength: 0.92,
       fogDensity: 0.0135,
       fogHeight: 165.0,
       fogBase: 0.0,
@@ -101,6 +112,69 @@ export class AtmospherePass extends Pass {
     this._aoRT = new THREE.WebGLRenderTarget(1, 1, aoOpts);
     this._aoBlurRT = new THREE.WebGLRenderTarget(1, 1, aoOpts);
 
+    this._volRT = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+      depthBuffer: false, stencilBuffer: false,
+    });
+    /** Sun shafts marched through the real shadow cascades. */
+    this._volMat = new THREE.ShaderMaterial({
+      name: 'AtomfallVolumetrics',
+      uniforms: {
+        ...this.cam,
+        ...skyUniforms,
+        tDepth: { value: this._depth },
+        tSh1: { value: null }, tSh2: { value: null },
+        uM1: { value: new THREE.Matrix4() }, uM2: { value: new THREE.Matrix4() },
+        uKeyDir: { value: new THREE.Vector3(0, 1, 0) },
+        uKeyColor: { value: new THREE.Color() },
+        uDust: { value: 0.0 },
+        uFogBase: { value: 0 },
+      },
+      vertexShader: FS_VERT,
+      fragmentShader: /* glsl */`
+        #include <packing>
+        varying vec2 vUv;
+        uniform sampler2D tDepth, tSh1, tSh2;
+        uniform mat4 uM1, uM2;
+        uniform vec3 uKeyDir, uKeyColor;
+        uniform float uDust, uFogBase, uFrame;
+        ${GLSL_DEPTH}
+        ${GLSL_HASH}
+        float lit(vec3 p) {
+          vec3 c = (uM1 * vec4(p, 1.0)).xyz;
+          if (all(greaterThan(c, vec3(0.005))) && all(lessThan(c, vec3(0.995)))) return step(c.z - 0.0006, unpackRGBAToDepth(textureLod(tSh1, c.xy, 0.0)));
+          c = (uM2 * vec4(p, 1.0)).xyz;
+          if (all(greaterThan(c, vec3(0.005))) && all(lessThan(c, vec3(0.995)))) return step(c.z - 0.0012, unpackRGBAToDepth(textureLod(tSh2, c.xy, 0.0)));
+          return 1.0;
+        }
+        float hg(float mu, float g) { float g2 = g * g; return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * mu, 1e-3), 1.5); }
+        void main() {
+          float d = texture2D(tDepth, vUv).x;
+          vec3 wp = worldPosFromView(viewPosFromDepth(vUv, clamp(d, 0.01, 0.99999)));
+          vec3 ray = wp - uCameraPosition;
+          float len = length(ray);
+          vec3 rd = ray / len;
+          float far = min(len, 230.0);
+          const int N = 22;
+          float j = ign(gl_FragCoord.xy + 5.588238 * uFrame);
+          float mu = dot(rd, uKeyDir);
+          float ph = mix(hg(mu, 0.72), hg(mu, 0.12), 0.45) * 0.0795;
+          vec3 acc = vec3(0.0); float T = 1.0, prev = 0.0;
+          for (int i = 0; i < N; i++) {
+            float f = (float(i) + j) / float(N);
+            float t = far * f * f;           // denser near the eye
+            float dt = max(t - prev, 0.0); prev = t;
+            vec3 p = uCameraPosition + rd * t;
+            float dens = uDust * exp(-max(p.y - uFogBase, 0.0) * 0.022);
+            float ext = dens * dt;
+            acc += T * uKeyColor * ph * lit(p) * ext;
+            T *= exp(-ext * 0.42);
+          }
+          gl_FragColor = vec4(acc, T);
+        }`,
+      depthTest: false, depthWrite: false,
+    });
+
     // ---- materials --------------------------------------------------------
     this._aoMat = new THREE.ShaderMaterial({
       name: 'AtomfallAO',
@@ -131,65 +205,85 @@ export class AtmospherePass extends Pass {
         ${GLSL_DEPTH}
         ${GLSL_HASH}
 
-        float rawDepth(vec2 uv) { return texture2D(tDepth, uv).x; }
+        uniform mat4 uViewProjInv;
+        uniform float uFrame;
+        float rawDepth(vec2 uv) { return textureLod(tDepth, uv, 0.0).x; }
+
+        // The weapon lives in the first 1% of the depth range under its own
+        // projection; unpack it so it self-occludes in its own space.
+        vec3 vmPos(vec2 uv, float d) {
+          vec4 v = uViewProjInv * vec4(uv * 2.0 - 1.0, d * 200.0 - 1.0, 1.0);
+          return v.xyz / v.w;
+        }
+        vec3 posAt(vec2 uv, float d, bool vm) { return vm ? vmPos(uv, d) : viewPosFromDepth(uv, d); }
 
         void main() {
           float d = rawDepth(vUv);
           if (d >= 0.99999) { gl_FragColor = vec4(1.0); return; }
 
-          vec3 P = viewPosFromDepth(vUv, d);
+          bool vm = d < 0.00995;
+          vec3 P = posAt(vUv, d, vm);
 
           // Normal from the *closest* neighbour on each axis, so silhouettes
           // don't grow a halo of fake occlusion.
           vec2 ex = vec2(uFullTexel.x, 0.0);
           vec2 ey = vec2(0.0, uFullTexel.y);
-          vec3 Pr = viewPosFromDepth(vUv + ex, rawDepth(vUv + ex));
-          vec3 Pl = viewPosFromDepth(vUv - ex, rawDepth(vUv - ex));
-          vec3 Pu = viewPosFromDepth(vUv + ey, rawDepth(vUv + ey));
-          vec3 Pd = viewPosFromDepth(vUv - ey, rawDepth(vUv - ey));
+          vec3 Pr = posAt(vUv + ex, rawDepth(vUv + ex), vm);
+          vec3 Pl = posAt(vUv - ex, rawDepth(vUv - ex), vm);
+          vec3 Pu = posAt(vUv + ey, rawDepth(vUv + ey), vm);
+          vec3 Pd = posAt(vUv - ey, rawDepth(vUv - ey), vm);
           vec3 dx = abs(Pr.z - P.z) < abs(P.z - Pl.z) ? (Pr - P) : (P - Pl);
           vec3 dy = abs(Pu.z - P.z) < abs(P.z - Pd.z) ? (Pu - P) : (P - Pd);
           vec3 N = normalize(cross(dx, dy));
+          vec3 V = normalize(-P);
 
-          float viewDist = max(-P.z, 0.05);
-
-          // AO past ~60 m is invisible, and depth precision there is bad enough
-          // that the kernel starts inventing horizontal bands across flat
-          // ground. Fade it out before that happens.
-          float distFade = 1.0 - smoothstep(8.0, 46.0, viewDist);
+          float viewDist = max(-P.z, 0.02);
+          float distFade = vm ? 1.0 : 1.0 - smoothstep(55.0, 130.0, viewDist);
           if (distFade <= 0.001) { gl_FragColor = vec4(1.0); return; }
 
-          vec2 rUV = uRadius * uProjScale / viewDist;
-          // Never let the kernel blow up to half the screen on a near surface.
-          rUV = min(rUV, vec2(0.13));
-
-          // Bias has to grow with distance or grazing ground self-occludes.
-          float bias = uBias + viewDist * 0.010;
-
-          float rot = ign(gl_FragCoord.xy) * 6.2831853;
-          float occ = 0.0;
-
-          for (int i = 0; i < AO_SAMPLES; i++) {
-            float fi = (float(i) + 0.5) / float(AO_SAMPLES);
-            float ang = rot + fi * 6.2831853 * 3.0;
-            vec2 off = vec2(cos(ang), sin(ang)) * rUV * sqrt(fi);
-            vec2 suv = vUv + off;
-            float sd = rawDepth(suv);
-            if (sd >= 0.99999) continue;
-            vec3 S = viewPosFromDepth(suv, sd);
-            vec3 V = S - P;
-            float len = length(V);
-            if (len < 1e-4) continue;
-            float ndv = dot(N, V / len);
-            float range = smoothstep(0.0, 1.0, uRadius / max(len, 1e-4));
-            // Soft ramp, not a hard bias: depth quantisation makes ndv wobble
-            // around zero on flat ground, and a hard threshold turns that
-            // wobble into horizontal bands marching off toward the horizon.
-            occ += smoothstep(bias, bias + 0.30, ndv) * range;
+          // Ground-truth AO: per slice, find the two horizon angles and
+          // integrate the visible cosine lobe analytically.
+          float R = vm ? 0.045 : uRadius * (1.0 + viewDist * 0.028);
+          vec2 rUV = min(R * uProjScale / viewDist, vec2(0.16, 0.22));
+          float n1 = ign(gl_FragCoord.xy + 5.588238 * uFrame);
+          float n2 = fract(n1 * 7.13 + 0.61803 * uFrame);
+          float vis = 0.0;
+          const int SLICES = 3;
+          const int STEPS = AO_SAMPLES / 3;
+          for (int s = 0; s < SLICES; s++) {
+            float phi = (float(s) + n1) * 3.14159265 / float(SLICES);
+            vec2 om = vec2(cos(phi), sin(phi));
+            vec3 dirV = vec3(om, 0.0);
+            vec3 ortho = dirV - dot(dirV, V) * V;
+            vec3 axis = normalize(cross(ortho, V));
+            vec3 pn = N - axis * dot(N, axis);
+            float pl = max(length(pn), 1e-4);
+            float sgn = sign(dot(ortho, pn));
+            float gamma = sgn * acos(clamp(dot(pn, V) / pl, -1.0, 1.0));
+            float h1 = -1.0, h2 = -1.0;
+            for (int i = 0; i < STEPS; i++) {
+              float f = (float(i) + n2) / float(STEPS);
+              vec2 o = om * rUV * (f * f + 0.012);
+              vec2 ua = vUv + o, ub = vUv - o;
+              float da = rawDepth(ua), db = rawDepth(ub);
+              if (da < 0.99999 && (da < 0.00995) == vm) {
+                vec3 S = posAt(ua, da, vm) - P; float l = length(S);
+                float w = clamp(1.4 - l / R, 0.0, 1.0);
+                h1 = max(h1, mix(-1.0, dot(S / max(l, 1e-4), V), w));
+              }
+              if (db < 0.99999 && (db < 0.00995) == vm) {
+                vec3 S = posAt(ub, db, vm) - P; float l = length(S);
+                float w = clamp(1.4 - l / R, 0.0, 1.0);
+                h2 = max(h2, mix(-1.0, dot(S / max(l, 1e-4), V), w));
+              }
+            }
+            float a1 = gamma + min( acos(clamp(h1, -1.0, 1.0)) - gamma,  1.5707963);
+            float a2 = gamma + max(-acos(clamp(h2, -1.0, 1.0)) - gamma, -1.5707963);
+            float cg = cos(gamma), sg = sin(gamma);
+            vis += pl * 0.25 * ((-cos(2.0 * a1 - gamma) + cg + 2.0 * a1 * sg) + (-cos(2.0 * a2 - gamma) + cg + 2.0 * a2 * sg));
           }
-
-          float ao = 1.0 - (occ / float(AO_SAMPLES)) * uIntensity * 1.8 * distFade;
-          ao = pow(clamp(ao, 0.0, 1.0), uPower);
+          float ao = clamp(vis / float(SLICES), 0.0, 1.0);
+          ao = mix(1.0, pow(ao, uPower), distFade * uIntensity);
           gl_FragColor = vec4(ao, ao, ao, 1.0);
         }
       `,
@@ -222,8 +316,9 @@ export class AtmospherePass extends Pass {
           for (int y = -2; y <= 2; y++) {
             for (int x = -2; x <= 2; x++) {
               vec2 o = vec2(float(x), float(y)) * uTexel;
-              float z = viewZFromDepth(texture2D(tDepth, vUv + o).x);
-              float w = exp(-abs(z - zc) * 0.55) * exp(-float(x * x + y * y) * 0.13);
+              float rz = texture2D(tDepth, vUv + o).x;
+              float z = viewZFromDepth(rz);
+              float w = ((rz < 0.00995) == (dc < 0.00995) ? 1.0 : 0.0) * exp(-abs(z - zc) * 1.4 / (0.6 + abs(zc) * 0.12)) * exp(-float(x * x + y * y) * 0.13);
               sum += texture2D(tAO, vUv + o).r * w;
               wsum += w;
             }
@@ -244,6 +339,8 @@ export class AtmospherePass extends Pass {
         tDiffuse: { value: this._sceneRT.texture },
         tAO: { value: this._aoBlurRT.texture },
         tDepth: { value: this._depth },
+        tVol: { value: this._volRT.texture },
+        uVolOn: { value: 1 },
         uAoStrength: { value: 0.62 },
         uFogDensity: { value: 0.0135 },
         uFogHeight: { value: 165.0 },
@@ -262,6 +359,8 @@ export class AtmospherePass extends Pass {
         uniform sampler2D tDiffuse;
         uniform sampler2D tAO;
         uniform sampler2D tDepth;
+        uniform sampler2D tVol;
+        uniform float uVolOn;
         uniform float uAoStrength;
         uniform float uFogDensity;
         uniform float uFogHeight;
@@ -296,8 +395,13 @@ export class AtmospherePass extends Pass {
             float ao = texture2D(tAO, vUv).r;
             // Bright surfaces are direct-lit; AO belongs to the ambient term,
             // so back it off as the pixel gets brighter.
-            float w = uAoStrength / (1.0 + luma(color) * 1.7);
-            color *= mix(1.0, ao, clamp(w, 0.0, 1.0));
+            float w = uAoStrength / (1.0 + luma(color) * 0.55);
+            // Multi-bounce tint: occlusion in a coloured crevice is coloured.
+            vec3 alb = clamp(color / (luma(color) + 0.35), 0.0, 1.0);
+            vec3 mb = max(vec3(ao), ((ao * (2.0404 * alb - 0.3324)) + (-4.7951 * alb + 0.6417)) * ao * ao + (2.7552 * alb + 0.6903) * ao);
+            color *= mix(vec3(1.0), mix(vec3(ao), mb, 0.6), clamp(w, 0.0, 1.0));
+          }
+          if (d < 0.99999 && d >= 0.00995) {
 
             vec3 vp = viewPosFromDepth(vUv, d);
             vec3 wp = worldPosFromView(vp);
@@ -313,6 +417,10 @@ export class AtmospherePass extends Pass {
 
             float ds = min(dist * uDesatPerMeter, uDesatMax);
             color = saturateColor(color, 1.0 - ds);
+          }
+          if (uVolOn > 0.5) {
+            vec4 vol = texture2D(tVol, vUv);
+            if (d >= 0.00995) color = color * vol.a + vol.rgb;
           }
 
           gl_FragColor = vec4(color, 1.0);
@@ -358,9 +466,50 @@ export class AtmospherePass extends Pass {
     c.uDesatMax.value = p.desatMax;
   }
 
+  /** Hand over the sun cascades the volumetric march samples. */
+  setShadows(cascades, dir, color, intensity, dust) {
+    const u = this._volMat.uniforms;
+    const a = cascades?.lights[1].shadow, b = cascades?.lights[2].shadow;
+    this._volReady = !!(a?.map && b?.map);
+    if (!this._volReady) return;
+    u.tSh1.value = a.map.texture; u.tSh2.value = b.map.texture;
+    u.uM1.value.copy(a.matrix); u.uM2.value.copy(b.matrix);
+    u.uKeyDir.value.copy(dir);
+    u.uKeyColor.value.copy(color).multiplyScalar(intensity);
+    u.uDust.value = dust;
+    u.uFogBase.value = this.params.fogBase;
+  }
+
+  _applyJitter() {
+    this._frame++;
+    this.cam.uFrame.value = this._frame % 64;
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    this._projClean.copy(cam.projectionMatrix);
+    this.viewProjClean.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    if (!this.jitter) return;
+    const [jx, jy] = jitterFor(this._frame);
+    cam.projectionMatrix.elements[8] += (jx * 2) / this._w;
+    cam.projectionMatrix.elements[9] += (jy * 2) / this._h;
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    const v = this.viewCamera;
+    if (v) {
+      v.projectionMatrix.elements[8] += (jx * 2) / this._w;
+      v.projectionMatrix.elements[9] += (jy * 2) / this._h;
+      v.projectionMatrixInverse.copy(v.projectionMatrix).invert();
+    }
+  }
+
+  _clearJitter() {
+    this.camera.updateProjectionMatrix();
+    this.viewCamera?.updateProjectionMatrix();
+  }
+
   _syncCamera() {
     const cam = this.camera;
     cam.updateMatrixWorld();
+    this.invViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).invert();
+    if (this.viewCamera) this.cam.uViewProjInv.value.copy(this.viewCamera.projectionMatrixInverse);
     this.cam.uProjectionInverse.value.copy(cam.projectionMatrixInverse);
     this.cam.uCameraMatrixWorld.value.copy(cam.matrixWorld);
     this.cam.uCameraPosition.value.setFromMatrixPosition(cam.matrixWorld);
@@ -381,6 +530,7 @@ export class AtmospherePass extends Pass {
     const hw = Math.max(1, Math.floor(this._w / 2));
     const hh = Math.max(1, Math.floor(this._h / 2));
     this._aoRT.setSize(hw, hh);
+    this._volRT.setSize(hw, hh);
     this._aoBlurRT.setSize(hw, hh);
 
     this._aoMat.uniforms.uTexel.value.set(1 / hw, 1 / hh);
@@ -389,6 +539,7 @@ export class AtmospherePass extends Pass {
   }
 
   render(renderer, writeBuffer, readBuffer /*, deltaTime, maskActive */) {
+    this._applyJitter();
     this._syncCamera();
     this.syncParams();
 
@@ -416,6 +567,16 @@ export class AtmospherePass extends Pass {
       this._fsQuad.render(renderer);
     }
 
+    // 2b — sun shafts through the shadow cascades.
+    const vol = this.volumetrics && this._volReady;
+    this._compMat.uniforms.uVolOn.value = vol ? 1 : 0;
+    if (vol) {
+      renderer.setRenderTarget(this._volRT);
+      this._fsQuad.material = this._volMat;
+      this._fsQuad.render(renderer);
+    }
+    this._clearJitter();
+
     // 3 — composite AO + aerial perspective.
     this._fsQuad.material = this._compMat;
     if (this.renderToScreen) {
@@ -434,6 +595,8 @@ export class AtmospherePass extends Pass {
     this._depth.dispose();
     this._aoRT.dispose();
     this._aoBlurRT.dispose();
+    this._volRT.dispose();
+    this._volMat.dispose();
     this._aoMat.dispose();
     this._blurMat.dispose();
     this._compMat.dispose();

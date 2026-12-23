@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mulberry32 } from '../../core/Noise.js';
+import { archMaterial } from './ArchForge.js';
 
 /**
  * Shared prop materials.
@@ -283,7 +284,7 @@ const ART_IDS = {
   emissive: 'neon_tube',
 };
 
-export function createPropMaterials(ctx, { seed = 7331 } = {}) {
+export function createPropMaterials(ctx, { seed = 7331, arch = null } = {}) {
   const art = ctx?.get?.('art');
   const cache = new Map();
   const owned = [];
@@ -308,6 +309,11 @@ export function createPropMaterials(ctx, { seed = 7331 } = {}) {
     } catch (e) { /* ART not ready for this id — fall through */ }
     return null;
   };
+
+  /** Forged surfaces win over both ART's library and the canvas fallbacks. */
+  const FORGED = { concrete: 'concrete', brick: 'brick', metal: 'metal', wood: 'wood', plaster: 'plaster', fabric: 'fabric' };
+  const fromForge = (id) => (arch && FORGED[id]
+    ? archMaterial(arch, FORGED[id], id === 'fabric' ? { params: { side: THREE.DoubleSide } } : {}) : null);
 
   const std = (id, opts) => {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, ...opts });
@@ -374,10 +380,11 @@ export function createPropMaterials(ctx, { seed = 7331 } = {}) {
     ids: Object.keys(defs),
     get(id) {
       if (cache.has(id)) return cache.get(id);
-      const m = fromArt(id) ?? (defs[id] ?? defs.concrete)();
+      const m = fromForge(id) ?? fromArt(id) ?? (defs[id] ?? defs.concrete)();
       cache.set(id, m);
       return m;
     },
+    register(id, material) { cache.set(id, material); return material; },
     /** Bake every id up front so nothing stalls mid-play, yielding between. */
     async warm(yieldFn) {
       for (const id of api.ids) {

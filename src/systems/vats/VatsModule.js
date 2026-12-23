@@ -907,6 +907,7 @@ export class VatsModule {
     if (!this.focus && this.targeting.targets.length) {
       this._setFocus(this.targeting.targets[0]);
     }
+    if (this.targeting.targets.length && this._message === 'NO TARGET IN RANGE') this._message = '';
     if (!this.targeting.targets.length && this.phase === 'targeting' && !this.queue.length) {
       this._message = 'NO TARGET IN RANGE';
       this._messageUntil = this._t + 0.4;

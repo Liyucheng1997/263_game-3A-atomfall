@@ -159,8 +159,12 @@ export function buildTown({ hf, materials, rnd, instancer, carKinds = [], tileSi
       const side = rnd() < 0.5 ? -1 : 1;
       const off = side * (2.4 + rnd() * 1.4);
       const x = p.x + nx * off, z = p.z + nz * off;
-      instancer.place(carKinds[(rnd() * carKinds.length) | 0], x, hf.heightAt(x, z) + 0.34, z,
-        p.yaw + (side > 0 ? 0 : Math.PI) + (rnd() - 0.5) * 0.5, 1);
+      const yaw = p.yaw + Math.PI / 2 + (side > 0 ? 0 : Math.PI) + (rnd() - 0.5) * 0.5, y = hf.heightAt(x, z);
+      instancer.place(carKinds[(rnd() * carKinds.length) | 0], x, y - 0.03, z, yaw, 1);
+      // Cover: a wreck you can put between yourself and a rifle.
+      const c = Math.abs(Math.cos(yaw)), s = Math.abs(Math.sin(yaw));
+      B.collide(x, y + 0.5, z, c * 2.45 + s * 0.85, 0.5, s * 2.45 + c * 0.85, { kind: 'car' });
+      B.collide(x, y + 1.15, z, c * 1.0 + s * 0.6, 0.3, s * 1.0 + c * 0.6, { kind: 'car' });
     }
   }
 

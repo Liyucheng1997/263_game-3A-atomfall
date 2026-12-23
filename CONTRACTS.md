@@ -24,6 +24,7 @@ You may create and edit files **only inside your owned directory**. You may
 | AUDIO | `src/audio/**` | `audio` |
 | HUD | `src/ui/Hud.js`, `src/ui/hud/**` | `hud` |
 | PIPBOY | `src/ui/pipboy/**` | `pipboy` |
+| SURVIVAL | `src/systems/survival/**` | `survival` |
 | (core, do not edit) | `src/core/**`, `src/player/**`, `src/main.js`, `index.html`, `vite.config.js` | — |
 
 If you need a change in core, **say so in your final report**. Do not edit it.
@@ -144,6 +145,9 @@ Publish exactly these shapes. Other agents are coding against them.
 // hud  (HUD)
 { notify(text, kind?), setCrosshair(state), showSubtitle(text, ms),
   compass: { addMarker(m), removeMarker(id) } }
+
+// survival  (SURVIVAL): stimpaks, torch, looting, bounties, objective, autosave
+{ heal(), objective(), save(), clearSave(), hasSave(), cleared: Set }
 
 // pipboy  (PIPBOY)
 { open(tab?), close(), isOpen(): boolean, setTab(tab) }

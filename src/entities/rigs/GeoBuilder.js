@@ -24,6 +24,9 @@ export const G_BODY = 0;
 export const G_METAL = 1;
 export const G_GLOW = 2;
 
+/** Polygon group -> `Clay.MAT` surface class. */
+const GROUP_SURFACE = [2, 3, 6];
+
 const _v = new THREE.Vector3();
 const _si = [0, 0, 0, 0];
 const _sw = [1, 0, 0, 0];
@@ -122,7 +125,7 @@ export class SkinGeoBuilder {
    * wider than it is deep, which is most of what makes a body read as a body.
    */
   lathe(m, rings, opts = {}) {
-    const radial = opts.radial ?? 8;
+    const radial = Math.min(48, (opts.radial ?? 8) * 3);
     const g = opts.group ?? G_BODY;
     const color = this.color(opts.color);
     const skin = opts.skin;
@@ -210,7 +213,7 @@ export class SkinGeoBuilder {
   /** Squashable sphere — heads, shoulder caps, robot bodies. */
   sphere(m, cx, cy, cz, rx, ry, rz, opts = {}) {
     const seg = opts.seg ?? 8;
-    const rings = opts.rings ?? 6;
+    const rings = (opts.rings ?? 6) * 3;
     const list = [];
     for (let i = 0; i <= rings; i++) {
       const a = (i / rings) * Math.PI;
@@ -266,14 +269,15 @@ export class SkinGeoBuilder {
       geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
       geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
     }
+    // Surface class + occlusion, matching the sculpted rigs' vertex layout.
+    const sur = new Float32Array((this.pos.length / 3) * 2).fill(1);
     const flat = [];
     for (let g = 0; g < 3; g++) {
       const arr = this.idx[g];
       if (!arr.length) continue;
-      const start = flat.length;
-      for (let i = 0; i < arr.length; i++) flat.push(arr[i]);
-      geo.addGroup(start, arr.length, g);
+      for (let i = 0; i < arr.length; i++) { flat.push(arr[i]); sur[arr[i] * 2] = GROUP_SURFACE[g]; }
     }
+    geo.setAttribute('aSur', new THREE.BufferAttribute(sur, 2));
     geo.setIndex(flat);
     geo.computeVertexNormals();
     geo.boundingSphere = new THREE.Sphere(

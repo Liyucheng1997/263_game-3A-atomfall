@@ -51,6 +51,33 @@ export function ironSights(b, {
   return { y: y + 0.0022, rearZ };
 }
 
+/**
+ * Peep sight and hooded post, for rifles whose receiver would otherwise fill
+ * the view: both ends stand on towers so the sight line clears the top cover.
+ * The ring, the hood and the post tip are concentric on the optical axis.
+ */
+export function apertureSights(b, {
+  rearZ, frontZ, y, rearBase, frontBase, mat = 'blued', rearNode = null, anchorName = 'sight',
+} = {}) {
+  if (rearNode) b.node(rearNode);
+  const rearTop = y - 0.0085;
+  b.add(taperBox(0.0200, rearTop - rearBase, 0.0150, 0.62, 0.0014), mat, { p: [0, (rearTop + rearBase) * 0.5, rearZ] });
+  b.add(torusArc(0.0082, 0.0016, Math.PI * 2, 8, 32), mat, { p: [0, y, rearZ] });
+  for (const s of [-1, 1]) {
+    b.add(knurled(0.0042, 0.0040, 16, 0.0006), 'wornSteel', { p: [s * 0.0105, rearBase + 0.0120, rearZ], r: [0, 0, Math.PI / 2] });
+  }
+  if (rearNode) b.use('root');
+
+  const frontTop = y - 0.0105;
+  b.add(taperBox(0.0170, frontTop - frontBase, 0.0220, 0.55, 0.0016), mat, { p: [0, (frontTop + frontBase) * 0.5, frontZ] });
+  b.add(torusArc(0.0108, 0.0013, Math.PI * 2, 8, 32), mat, { p: [0, y, frontZ] });
+  b.add(bevelBox(0.0024, 0.0110, 0.0024, 0.0005), mat, { p: [0, y - 0.0055, frontZ] });
+  b.add(sphere(0.0013, 8, 6), 'brass', { p: [0, y - 0.0010, frontZ + 0.0012] });
+
+  b.empty(anchorName, [0, y, rearZ]);
+  return { y, rearZ };
+}
+
 // --------------------------------------------------------------- trigger set
 
 export function triggerGroup(b, {

@@ -78,6 +78,8 @@ export class Engine {
     this.viewmodelHandled = false;
 
     this._modules = [];
+    /** While true the world holds still and only the frame is drawn. */
+    this.paused = false;
     this._running = false;
     this._clock = new THREE.Clock();
     this._fpsAccum = 0;
@@ -147,6 +149,37 @@ export class Engine {
     this.bus.emit('engine:booted');
   }
 
+  /**
+   * Compile every program the first frame needs, in parallel.
+   *
+   * A program's variant depends on the target it is drawn into, so compiling
+   * the scene on its own warmed shaders nobody used and the first real frame
+   * built sixty more, one after another, on the main thread. Walk the whole
+   * frame instead with drawing swapped for compiling — each pass sets up its
+   * own target — and wait for the driver's compiler threads to finish.
+   */
+  async warm(limitMs = 20000) {
+    const r = this.renderer, draw = r.render, t0 = performance.now();
+    // One real tick first: the sky paints its reflection probe during update,
+    // and every lit material compiles differently once that exists.
+    this.time.dt = this.time.rawDt = 1 / 60;
+    for (const hook of ['update', 'lateUpdate']) for (const m of this._modules) {
+      try { m[hook]?.(this); } catch (err) { this._moduleFault(m, err); }
+    }
+    try {
+      r.render = (scene, camera) => { r.compile(scene, camera); };
+      if (this.composer) this.composer.render(0); else r.render(this.scene, this.camera);
+      if (!this.viewmodelHandled) this.drawViewmodel();
+    } catch (err) {
+      console.warn('[engine] warm-up incomplete', err);
+    } finally {
+      r.render = draw;
+      r.setRenderTarget(null);
+    }
+    const pending = () => r.info.programs.some((p) => !p.isReady());
+    while (pending() && performance.now() - t0 < limitMs) await new Promise((ok) => setTimeout(ok, 15));
+  }
+
   start() {
     if (this._running) return;
     this._running = true;
@@ -163,6 +196,12 @@ export class Engine {
 
   _frame() {
     const raw = Math.min(this._clock.getDelta(), 0.1); // clamp alt-tab spikes
+    if (this.paused) {
+      this.renderer.info.reset();
+      if (this.composer) this.composer.render(0);
+      this.input.endFrame();
+      return;
+    }
     this.time.rawDt = raw;
     this.time.dt = raw * this.time.scale;
     this.time.elapsed += raw;
@@ -218,8 +257,14 @@ export class Engine {
     const prevAutoClear = this.renderer.autoClear;
     if (target !== undefined) this.renderer.setRenderTarget(target);
     this.renderer.autoClear = false;
-    this.renderer.clearDepth();
+    // The viewmodel owns the first 1% of the depth range instead of a cleared
+    // buffer. Nothing in the world can sit that close (it corresponds to
+    // 6 cm), so the never-clips-a-wall guarantee holds, and every pass that
+    // reads depth afterwards can still tell the world from the weapon.
+    const gl = this.renderer.getContext();
+    gl.depthRange(0, 0.01);
     this.renderer.render(this.viewScene, this.viewCamera);
+    gl.depthRange(0, 1);
     this.renderer.autoClear = prevAutoClear;
     if (target !== undefined) this.renderer.setRenderTarget(prevTarget);
   }
@@ -258,7 +303,7 @@ export class Engine {
 
   setQuality(level) {
     this._quality = level;
-    this._dprCap = level === 'low' ? 1 : level === 'medium' ? 1.35 : 2;
+    this._dprCap = level === 'low' ? 1 : level === 'medium' ? 1.25 : level === 'high' ? 1.5 : 2;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this._dprCap));
     this.bus.emit('engine:quality', { level });
     this.resize();

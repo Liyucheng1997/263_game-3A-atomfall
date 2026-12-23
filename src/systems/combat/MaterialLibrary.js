@@ -25,6 +25,71 @@ import { Simplex, mulberry32, clamp, lerp, smoothstep } from '../../core/Noise.j
  */
 const SIZE = 192;
 
+/**
+ * Bare metal where hands and holsters have been. `aEdge` is 1 on chamfers (see
+ * GeoKit) and breaks up through noise; flats pick up a few long scratches.
+ */
+function wearEdges(mat, amount) {
+  if (amount <= 0) return;
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\n attribute float aEdge; varying float vEdge; varying vec3 vWP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vEdge = aEdge; vWP = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying float vEdge; varying vec3 vWP;
+        float wh( vec3 p ) { p = fract( p * 0.3183099 + 0.1 ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
+        float wn( vec3 x ) { vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3.0 - 2.0 * f );
+          return mix( mix( mix( wh( i ), wh( i + vec3( 1, 0, 0 ) ), f.x ), mix( wh( i + vec3( 0, 1, 0 ) ), wh( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+                      mix( mix( wh( i + vec3( 0, 0, 1 ) ), wh( i + vec3( 1, 0, 1 ) ), f.x ), mix( wh( i + vec3( 0, 1, 1 ) ), wh( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z ); }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        float wN = wn( vWP * 210.0 ) * 0.55 + wn( vWP * 640.0 ) * 0.30 + wn( vWP * 60.0 ) * 0.35;
+        float wE = smoothstep( 0.52, 0.68, vEdge * 0.62 + wN * 0.42 - 0.16 );
+        float wS = smoothstep( 0.80, 0.86, wn( vec3( vWP.x * 900.0, vWP.y * 900.0, vWP.z * 26.0 ) ) ) * smoothstep( 0.55, 0.75, wn( vWP * 42.0 ) ) * 0.5;
+        float wear = clamp( max( wE, wS ) * ${amount.toFixed(2)}, 0.0, 1.0 );
+        diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.40, 0.385, 0.36 ), wear );
+        diffuseColor.rgb *= 0.80 + 0.30 * wn( vWP * 38.0 );`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix( roughnessFactor + ( wn( vWP * 90.0 ) - 0.5 ) * 0.16, 0.30, wear );')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix( metalnessFactor, 1.0, wear );');
+  };
+  mat.customProgramCacheKey = () => `atomfall-wear-${amount}`;
+}
+
+/**
+ * Oiled walnut, turned from the solid: growth rings are a distance field in
+ * object space, so the figure runs *through* a stock and round its corners
+ * instead of being a decal on each face.
+ */
+function woodGrain(mat, old) {
+  mat.map = null; mat.normalMap = null; mat.roughnessMap = null; mat.color.set(0xffffff);
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\n varying vec3 vWP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vWP = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vWP;
+        float wh( vec3 p ) { p = fract( p * 0.3183099 + 0.1 ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
+        float wn( vec3 x ) { vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3.0 - 2.0 * f );
+          return mix( mix( mix( wh( i ), wh( i + vec3( 1, 0, 0 ) ), f.x ), mix( wh( i + vec3( 0, 1, 0 ) ), wh( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+                      mix( mix( wh( i + vec3( 0, 0, 1 ) ), wh( i + vec3( 1, 0, 1 ) ), f.x ), mix( wh( i + vec3( 0, 1, 1 ) ), wh( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z ); }`)
+      .replace('#include <map_fragment>', `
+        vec3 gp = vWP * vec3( 1.0, 1.0, 0.16 );
+        float gw = wn( gp * 26.0 ) + 0.5 * wn( gp * 61.0 );
+        float gr = length( ( vWP.xy + vec2( 0.031, 0.052 ) ) * 1.0 + ( gw - 0.75 ) * 0.011 ) * 330.0 + vWP.z * 5.0;
+        float ring = fract( gr ); ring = smoothstep( 0.0, 0.75, ring ) * smoothstep( 1.0, 0.86, ring );
+        float pore = smoothstep( 0.62, 0.80, wn( vec3( vWP.xy * 1500.0, vWP.z * 95.0 ) ) );
+        float fig = wn( vec3( vWP.xy * 34.0, vWP.z * 11.0 ) );
+        vec3 wd = mix( vec3( 0.115, 0.050, 0.020 ), vec3( 0.330, 0.165, 0.070 ), ring * 0.62 + fig * 0.42 );
+        wd *= 1.0 - pore * 0.45; ${old ? 'wd = mix( wd, vec3( dot( wd, vec3( 0.4 ) ) ) * vec3( 1.15, 1.05, 0.92 ), 0.55 ) * 1.25;' : ''}
+        float scuff = smoothstep( 0.72, 0.84, wn( vec3( vWP.x * 60.0, vWP.y * 700.0, vWP.z * 40.0 ) ) * 0.6 + wn( vWP * 48.0 ) * 0.5 );
+        wd = mix( wd, vec3( 0.36, 0.23, 0.13 ), scuff * 0.35 );
+        diffuseColor.rgb = wd * vec3(0.26, 0.245, 0.24);`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp( roughness * ( 0.80 + pore * 0.5 + scuff * 0.3 ), 0.1, 1.0 );');
+  };
+  mat.customProgramCacheKey = () => `atomfall-walnut-${old ? 1 : 0}`;
+}
+
 /** Keys we are willing to source from ART if it offers them. */
 const ART_ALIASES = {
   rubber: 'rubber',
@@ -199,7 +264,7 @@ export class MaterialLibrary {
       const grime = smoothstep(0.34, 0.02, c) * 0.55;
       const rustMask = smoothstep(0.64, 0.88, c * 0.65 + m * 0.35);
 
-      let base = 0.40 + mill * 0.045 + f * 0.05 + m * 0.03;
+      let base = 0.66 + mill * 0.045 + f * 0.05 + m * 0.03;
       // Scratch highlights are kept quiet: at ADS a scope body fills the frame
       // and a bright speckle mask reads as sensor noise, not machined steel.
       base += scratch * 0.11;
@@ -350,18 +415,18 @@ export class MaterialLibrary {
     // onto these materials, so there is something to reflect at every hour and
     // the clamp is gone. If the guns ever go black again, check that
     // `ctx.get('render').environment` is non-null before touching these.
-    steel:       { sheet: 'steel', color: '#8f959a', metalness: 0.90, roughness: 0.50, repeat: 1.0 },
-    blued:       { sheet: 'steel', color: '#5c646c', metalness: 0.94, roughness: 0.44, repeat: 1.15 },
-    parkerized:  { sheet: 'steel', color: '#6f6e64', metalness: 0.82, roughness: 0.66, repeat: 1.35 },
-    wornSteel:   { sheet: 'steel', color: '#b8bec2', metalness: 0.96, roughness: 0.36, repeat: 0.9 },
-    chrome:      { sheet: 'steel', color: '#dfe3e7', metalness: 1.00, roughness: 0.22, repeat: 0.7 },
+    steel:       { sheet: 'steel', color: '#8e949a', metalness: 0.90, roughness: 0.50, repeat: 1.0 },
+    blued:       { sheet: 'steel', color: '#454c55', metalness: 0.94, roughness: 0.56, repeat: 1.15 },
+    parkerized:  { sheet: 'steel', color: '#6b695f', metalness: 0.82, roughness: 0.66, repeat: 1.35 },
+    wornSteel:   { sheet: 'steel', color: '#b3b8bb', metalness: 0.96, roughness: 0.36, repeat: 0.9 },
+    chrome:      { sheet: 'steel', color: '#e4e7ea', metalness: 1.00, roughness: 0.22, repeat: 0.7 },
     castIron:    { sheet: 'cast',  color: '#7d7871', metalness: 0.76, roughness: 0.84, repeat: 1.0 },
     rustedSteel: { sheet: 'cast',  color: '#a87c54', metalness: 0.42, roughness: 0.90, repeat: 1.2 },
     armorSteel:  { sheet: 'paint', color: '#8d9a7b', metalness: 0.62, roughness: 0.50, repeat: 0.55 },
-    armorTrim:   { sheet: 'steel', color: '#a7ab96', metalness: 0.88, roughness: 0.48, repeat: 0.8 },
+    armorTrim:   { sheet: 'steel', color: '#c6c9b8', metalness: 0.88, roughness: 0.48, repeat: 0.8 },
 
-    wood:        { sheet: 'wood',  color: '#a3855e', metalness: 0.0,  roughness: 0.58, repeat: 0.85 },
-    oldWood:     { sheet: 'wood',  color: '#c4ae8c', metalness: 0.0,  roughness: 0.78, repeat: 1.0 },
+    wood:        { sheet: 'wood',  color: '#c09a68', metalness: 0.0,  roughness: 0.52, repeat: 0.45, normalScale: 0.07 },
+    oldWood:     { sheet: 'wood',  color: '#c4ae8c', metalness: 0.0,  roughness: 0.74, repeat: 0.5, normalScale: 0.09 },
 
     bakelite:    { sheet: 'bakelite', color: '#a06a54', metalness: 0.06, roughness: 0.40, repeat: 1.0 },
     blackPlastic:{ sheet: 'bakelite', color: '#565150', metalness: 0.05, roughness: 0.48, repeat: 1.1 },
@@ -511,6 +576,13 @@ export class MaterialLibrary {
     return m;
   }
 
+  /** Bring an outside material under this library's probe and ambient. */
+  adopt(key, m) {
+    this._applyEnv(m);
+    this._mats.set(key, m);
+    return m;
+  }
+
   _fromArt(key) {
     if (!this.artEnabled || !this.art?.material) return null;
     const id = ART_ALIASES[key];
@@ -584,6 +656,8 @@ export class MaterialLibrary {
       roughness: r.roughness ?? 0.6,
       envMapIntensity: (r.envMapIntensity ?? 1.05) * this.envIntensity,
     });
+    if (r.sheet === 'steel' || r.sheet === 'paint' || r.sheet === 'cast') wearEdges(mat, r.sheet === 'paint' ? 1 : key === 'chrome' ? 0 : 0.62);
+    if (r.sheet === 'wood') woodGrain(mat, key === 'oldWood');
     // Remember the authored level so `setEnvIntensity` can rescale it without
     // compounding on every call.
     mat.userData.baseEnvIntensity = r.envMapIntensity ?? 1.05;

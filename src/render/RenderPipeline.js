@@ -7,7 +7,14 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { makeSkyUniforms } from './shaders/SkyCommon.js';
 import { Sky } from './Sky.js';
 import { AtmospherePass } from './passes/AtmospherePass.js';
+import { TemporalPass } from './passes/TemporalPass.js';
 import { GodRayPass } from './passes/GodRayPass.js';
+import { ShadowCascades, installCascadeShaderPatch } from './ShadowCascades.js';
+import { CloudDome } from './CloudDome.js';
+
+// Must run before any material in the project compiles.
+installCascadeShaderPatch();
+
 import { GradePass } from './GradePass.js';
 import { ScreenFxPass } from './passes/ScreenFxPass.js';
 import { Particulates } from './Particulates.js';
@@ -26,13 +33,14 @@ const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
  * construction and the sun disc is handled by the directional light, not by
  * the probe. Small enough that re-baking it when the sun moves is free.
  */
-const ENV_SIZE = 64;
-const ENV_INTENSITY = 0.55;
+const ENV_SIZE = 128;
+const ENV_INTENSITY = 1.0;
 
 const QUALITY = {
-  high: { renderScale: 1.00, ao: true, aoSamples: 12, godrays: true, rays: 40, bloomScale: 1.00, smaa: true },
-  medium: { renderScale: 0.90, ao: true, aoSamples: 8, godrays: true, rays: 24, bloomScale: 0.70, smaa: true },
-  low: { renderScale: 0.72, ao: false, aoSamples: 6, godrays: false, rays: 16, bloomScale: 0.50, smaa: true },
+  ultra: { renderScale: 1.00, ao: true, aoSamples: 18, volumetrics: true, bloomScale: 1.00, taa: true, dpr: 2 },
+  high: { renderScale: 1.00, ao: true, aoSamples: 12, volumetrics: true, bloomScale: 1.00, taa: true },
+  medium: { renderScale: 0.85, ao: true, aoSamples: 9, volumetrics: true, bloomScale: 0.70, taa: true },
+  low: { renderScale: 0.70, ao: false, aoSamples: 6, volumetrics: false, bloomScale: 0.50, taa: true },
 };
 
 /**
@@ -97,7 +105,6 @@ export class RenderPipeline {
     this._lightningT = -1;
     this._lightningTint = new THREE.Color(0.72, 1.0, 0.62);
 
-    this._ownsSun = false;
     this._envSunDir = new THREE.Vector3(0, 1, 0);
     this._envDirty = true;
     this._envAt = -1e9;
@@ -120,7 +127,8 @@ export class RenderPipeline {
 
     // --- sky --------------------------------------------------------------
     this.skyUniforms = makeSkyUniforms();
-    this.sky = new Sky(this.skyUniforms);
+    this.clouds = new CloudDome(renderer, this.skyUniforms);
+    this.sky = new Sky(this.skyUniforms, this.clouds.out);
     ctx.scene.add(this.sky.mesh);
     this._envScene = new THREE.Scene();
 
@@ -134,7 +142,8 @@ export class RenderPipeline {
     this.hemi = new THREE.HemisphereLight(0x8fa2be, 0x3b3228, 1.0);
     this.hemi.name = 'atomfall.hemi';
     ctx.scene.add(this.hemi);
-    this._adoptSun(ctx);
+    this.cascades = new ShadowCascades(ctx.scene);
+    this.sun = this.cascades.lights[0];
 
     // --- particulate ------------------------------------------------------
     this.particulates = new Particulates();
@@ -152,7 +161,8 @@ export class RenderPipeline {
     this.composer = new EffectComposer(renderer, rt);
     this.composer.renderToScreen = true;
 
-    this.atmosphere = new AtmospherePass(ctx.scene, ctx.camera, this.skyUniforms);
+    this.atmosphere = new AtmospherePass(ctx.scene, ctx.camera, this.skyUniforms, ctx.viewCamera);
+    this.temporal = new TemporalPass(this.atmosphere);
     // Claim the viewmodel draw (CONTRACTS §3, contested-state table). The
     // engine otherwise blits `viewScene` onto the finished frame *after* the
     // composer, so the weapon would carry the renderer's tone map but none of
@@ -166,8 +176,8 @@ export class RenderPipeline {
     this.godrays = new GodRayPass(this.atmosphere.depthTexture);
     // Threshold sits well above the brightest sky so only the sun, muzzle
     // flashes, fires and phosphor glow — genuinely bright things — bloom.
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.30, 0.40, 2.6);
-    this._bloomBase = 0.30;
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.16, 0.72, 1.35);
+    this._bloomBase = 0.16;
     this.grade = new GradePass();
     this.screenFx = new ScreenFxPass();
     this.smaa = new SMAAPass();
@@ -184,7 +194,7 @@ export class RenderPipeline {
 
     this._passes = [
       { pass: this.atmosphere, order: 10 },
-      { pass: this.godrays, order: 20 },
+      { pass: this.temporal, order: 15 },
       { pass: this.bloom, order: 30 },
       { pass: this.grade, order: 40 },
       { pass: this.screenFx, order: 50 },
@@ -243,52 +253,12 @@ export class RenderPipeline {
     });
   }
 
-  _adoptSun(ctx) {
-    const worldSun = ctx.get('world')?.sun;
-    if (worldSun && worldSun.isDirectionalLight) {
-      if (this._ownsSun && this.sun && this.sun !== worldSun) {
-        this.sun.shadow?.dispose?.();
-        this.sun.parent?.remove(this.sun);
-        this._sunTarget?.parent?.remove(this._sunTarget);
-      }
-      this.sun = worldSun;
-      this._sunTarget = worldSun.target;
-      this._ownsSun = false;
-      return;
-    }
-    if (this.sun) return;
-
-    // Nothing has published a world yet — stand up our own key light and hand
-    // it over the moment WORLD arrives.
-    const sun = new THREE.DirectionalLight(0xffd9a8, 3.2);
-    sun.name = 'atomfall.sun';
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 520;
-    const d = 80;
-    sun.shadow.camera.left = -d;
-    sun.shadow.camera.right = d;
-    sun.shadow.camera.top = d;
-    sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.028;
-    sun.shadow.camera.updateProjectionMatrix();
-    this._sunTarget = new THREE.Object3D();
-    this._sunTarget.name = 'atomfall.sunTarget';
-    sun.target = this._sunTarget;
-    ctx.scene.add(sun, this._sunTarget);
-    this.sun = sun;
-    this._ownsSun = true;
-  }
-
   _bindBus(ctx) {
     const bus = ctx.bus;
     const off = this._offs;
 
     off.push(bus.on('service:ready', ({ name }) => {
       if (name === 'world') {
-        this._adoptSun(ctx);
         ctx.scene.fog = null;
         ctx.scene.background = null;
         this._envDirty = true;
@@ -435,6 +405,8 @@ export class RenderPipeline {
     this._applyWeather();
     this._tickScreenState(ctx, dt);
 
+    this.clouds.sync(this._w, this.lightDirection, ctx.time.elapsed);
+    this.clouds.update();
     this.sky.update(ctx.time.elapsed, ctx.camera);
     this.particulates.update(
       ctx.time.elapsed, ctx.camera, this.sunDirection, this._tod.sunColor,
@@ -449,7 +421,6 @@ export class RenderPipeline {
       p.fogBase += (groundY - p.fogBase) * Math.min(1, dt * 1.5);
     }
 
-    this.godrays.updateSun(ctx.camera, this.sunDirection, this._godrayStrength());
     this.grade.update(dt);
 
     // RENDER owns atmospherics — see the note in init().
@@ -496,17 +467,7 @@ export class RenderPipeline {
     su.uSkyDesat.value = w.skyDesat;
     su.uSkyExposure.value = this._tod.skyExposure * w.skyExposureMul;
 
-    // `*Cover` is a *threshold* into the noise field — lower means more cloud.
-    sk.uCirrusCover.value = w.cirrusCover;
-    sk.uCirrusOpacity.value = w.cirrusOpacity;
-    sk.uStratusCover.value = w.stratusCover;
-    sk.uStratusOpacity.value = w.stratusOpacity;
-    sk.uStratusDark.value = w.stratusDark;
-    sk.uCloudLit.value.setRGB(w.cloudLit[0], w.cloudLit[1], w.cloudLit[2]);
-    sk.uCloudShadow.value.setRGB(w.cloudShadow[0], w.cloudShadow[1], w.cloudShadow[2]);
     sk.uAurora.value = w.aurora;
-    const rad = (w.windDir * Math.PI) / 180;
-    sk.uWind.value.set(Math.cos(rad) * w.windSpeed, Math.sin(rad) * w.windSpeed);
     // The moon rides opposite the sun, tilted so it is rarely a mirror image.
     sk.uMoonDirection.value.set(-this.sunDirection.x, -this.sunDirection.y + 0.55, -this.sunDirection.z).normalize();
 
@@ -520,7 +481,6 @@ export class RenderPipeline {
 
     this.godrays.params.dust = w.godray;
     this.godrays.params.density = w.godrayDensity;
-    this.godrays.rayColor.copy(this._tod.sunColor);
 
     this.bloom.strength = this._bloomBase * w.bloomMul;
 
@@ -535,18 +495,6 @@ export class RenderPipeline {
     if (!this.sun) return;
     const w = this._w;
 
-    if (this._ownsSun && this._sunTarget) {
-      this._sunTarget.position.set(ctx.camera.position.x, 0, ctx.camera.position.z);
-      this._sunTarget.updateMatrixWorld();
-    }
-    const target = this.sun.target ?? this._sunTarget;
-    if (target) {
-      target.updateMatrixWorld?.();
-      this._v3.setFromMatrixPosition(target.matrixWorld);
-    } else {
-      this._v3.set(ctx.camera.position.x, 0, ctx.camera.position.z);
-    }
-
     // Once the sun is under the horizon the key light must stop raking upward
     // through the terrain, so it swings over to the moon instead — which is
     // what actually lights a night scene, and gives real moonlit shadows.
@@ -555,20 +503,23 @@ export class RenderPipeline {
       const t = clamp01((-0.02 - this.sunDirection.y) / 0.20);
       this.lightDirection.lerp(this.sky.uniforms.uMoonDirection.value, t).normalize();
     }
-    this.sun.position.copy(this._v3).addScaledVector(this.lightDirection, this.sunDistance);
 
     const boost = 1 + this._lightning * 5.5;
     this._col.copy(this._tod.sunColor);
     if (this._lightning > 0.001) this._col.lerp(this._lightningTint, Math.min(0.85, this._lightning));
-    this.sun.color.copy(this._col);
-    this.sun.intensity = this._tod.sunIntensity * w.sunMul * boost;
+    const intensity = this._tod.sunIntensity * w.sunMul * boost;
+    this.cascades.update(ctx.camera, this.lightDirection, this._col, intensity, this.atmosphere.params.fogBase);
+    this.atmosphere.setShadows(
+      this.cascades, this.lightDirection, this._col, intensity,
+      (0.0004 + 0.0012 * w.godray) * (this.sunDirection.y < -0.02 ? 0.5 : 1)
+    );
 
     this.hemi.color.copy(this._tod.hemiSky);
     this.hemi.color.r *= w.ambientTint[0];
     this.hemi.color.g *= w.ambientTint[1];
     this.hemi.color.b *= w.ambientTint[2];
     this.hemi.groundColor.copy(this._tod.hemiGround);
-    this.hemi.intensity = this._tod.hemiIntensity * w.ambientMul * (1 + this._lightning * 2.0);
+    this.hemi.intensity = this._tod.hemiIntensity * (0.30 + 0.34 * Math.max(0, 1 - Math.abs(this.sunDirection.y - 0.05) / 0.22)) * w.ambientMul * (1 + this._lightning * 2.0);
   }
 
   _godrayStrength() {
@@ -723,9 +674,14 @@ export class RenderPipeline {
     const q = QUALITY[level] ?? QUALITY.high;
     this.atmosphere.aoEnabled = q.ao;
     this.atmosphere.setAoSamples(q.aoSamples);
-    this.godrays.enabled = q.godrays;
-    this.godrays.setSamples(q.rays);
-    this.smaa.enabled = q.smaa;
+    this.godrays.enabled = false;
+    this.atmosphere.volumetrics = q.volumetrics;
+    this.atmosphere.jitter = q.taa;
+    this.temporal.enabled = q.taa;
+    this.temporal.reset();
+    this.smaa.enabled = !q.taa;
+    this.cascades?.setQuality(level);
+    this.clouds?.setQuality(level);
     this._bloomScale = q.bloomScale;
     this.setRenderScale(q.renderScale);
   }
@@ -760,7 +716,7 @@ export class RenderPipeline {
       // rather than hard-coding a daylight intensity, or it reads as a
       // cut-out at dusk and as a torch at night.
       get keyIntensity() { return self._tod.sunIntensity * self._w.sunMul; },
-      get ambientIntensity() { return self.hemi.intensity; },
+      get ambientIntensity() { return self._tod.hemiIntensity * self._w.ambientMul; },
       get ambientColor() { return self.hemi.color; },
       get environment() { return self._envTexture ?? null; },
       get hours() { return self.hours; },
@@ -770,6 +726,9 @@ export class RenderPipeline {
       bloom: this.bloom,
       grade: this.grade,
       sky: this.sky,
+      clouds: this.clouds,
+      cascades: this.cascades,
+      temporal: this.temporal,
       atmosphere: this.atmosphere,
       godrays: this.godrays,
       screenFx: this.screenFx,
@@ -879,10 +838,9 @@ export class RenderPipeline {
     this.sky?.dispose();
     this._envRT?.dispose();
     this._pmrem?.dispose();
-    if (this._ownsSun) {
-      this.sun?.shadow?.dispose?.();
-      this.sun?.parent?.remove(this.sun);
-    }
+    this.cascades?.dispose();
+    this.clouds?.dispose();
+    this.temporal?.dispose();
     this.hemi?.parent?.remove(this.hemi);
     if (this.ctx) {
       this.ctx.composer = null;

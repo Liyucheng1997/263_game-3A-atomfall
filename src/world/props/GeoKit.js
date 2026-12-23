@@ -53,13 +53,13 @@ function normalize(geo) {
 export function tint(geo, color, opts = {}) {
   const {
     groundY = null, grime = 0.42, span = 2.6, jitter = 0.09,
-    bleach = 0.13, rnd = Math.random, boost = 1.62, ao = 1,
+    bleach = 0.13, rnd = Math.random, boost = 1.0, ao = 1,
   } = opts;
   const pos = geo.attributes.position;
   const nrm = geo.attributes.normal;
   const n = pos.count;
   const arr = new Float32Array(n * 3);
-  _c.set(color).convertSRGBToLinear();
+  _c.set(color);   // Color.set() already lands in linear working space
   const base = [_c.r * boost, _c.g * boost, _c.b * boost];
   const jr = 1 + (rnd() - 0.5) * jitter;   // per-piece variance
   for (let i = 0; i < n; i++) {
@@ -394,43 +394,100 @@ export function wall(B, matId, o) {
     heights[i] = Math.max(h * 0.06, h * (1 - loss));
   }
 
-  const emitBox = (lx0, lx1, y0, y1, thick = t) => {
-    if (y1 - y0 < 0.02) return;
-    const cx = (lx0 + lx1) * 0.5 - w * 0.5;
-    const p = toWorld(cx, 0);
-    const g = box(lx1 - lx0, y1 - y0, thick);
-    place(g, p.x, y + (y0 + y1) * 0.5, p.z, 0, yaw, 0);
-    B.add(matId, g, color, { groundY, rnd, grime: 0.5, span: h * 0.55 });
+  // The wall is one extruded solid. Its skyline is the damage profile walked
+  // in masonry-sized steps, openings below it are true holes, and openings the
+  // collapse has reached become notches — so a shell reads as something that
+  // was built and then broken, not as a fence of posts.
+  const step = matId === 'brick' ? [0.21, 0.072] : matId === 'wood' ? [0.16, 0.0] : [0.13, 0.0];
+  const hAt = (lx) => {
+    const g = clamp(lx / cw - 0.5, 0, cols - 1.001), i = g | 0, k = g - i;
+    return lerp(heights[i], heights[Math.min(cols - 1, i + 1)], k * k * (3 - 2 * k));
   };
-
-  for (let i = 0; i < cols; i++) {
-    const lx0 = i * cw, lx1 = lx0 + cw;
-    const top = heights[i];
-    // Vertical spans blocked by openings.
-    const spans = [[sill, top]];
-    for (const op of openings) {
-      const oX0 = op.x, oX1 = op.x + op.w;
-      if (lx1 <= oX0 || lx0 >= oX1) continue;
-      const oy0 = op.y, oy1 = op.y + op.h;
-      for (let s = spans.length - 1; s >= 0; s--) {
-        const [a, b] = spans[s];
-        if (oy1 <= a || oy0 >= b) continue;
-        spans.splice(s, 1);
-        if (oy0 > a) spans.push([a, Math.min(oy0, b)]);
-        if (oy1 < b) spans.push([Math.max(oy1, a), b]);
-      }
+  const nTop = Math.max(6, Math.round(w / step[0]));
+  const top = [];
+  for (let i = 0; i <= nTop; i++) {
+    const lx = (i / nTop) * w;
+    let y1 = hAt(lx);
+    const broken = y1 < h * 0.985;
+    if (broken) y1 += (rnd() - 0.5) * (matId === 'wood' ? 0.55 : 0.17);
+    if (step[1] && broken) y1 = Math.round(y1 / step[1]) * step[1];
+    top.push([lx, clamp(y1, 0.08, h)]);
+  }
+  const topAt = (lx) => top[clamp(Math.round((lx / w) * nTop), 0, nTop)][1];
+  const holes = [], notches = [];
+  for (const op of openings) {
+    const x0 = Math.max(0.06, op.x), x1 = Math.min(w - 0.06, op.x + op.w), y1 = op.y + op.h;
+    if (x1 - x0 < 0.1) continue;
+    let low = Infinity;
+    for (let q = 0; q <= 6; q++) low = Math.min(low, topAt(lerp(x0, x1, q / 6)));
+    if (low > y1 + 0.12 && op.y > sill + 0.05) holes.push([x0, x1, op.y, y1]);
+    else notches.push([x0, x1, op.y, y1, low]);
+  }
+  const shape = new THREE.Shape();
+  shape.moveTo(0, sill);
+  // Floor-level openings bite the bottom edge; walk it left to right.
+  const doors = notches.filter((q) => q[2] <= sill + 0.05).sort((a, b) => a[0] - b[0]);
+  const isGate = (lx) => doors.find((q) => lx > q[0] && lx < q[1]);
+  let at = 0;
+  for (const q of doors) {
+    if (q[0] <= at + 0.02) continue;
+    if (q[4] > q[3] + 0.12) {          // lintel survives: a doorway
+      shape.lineTo(q[0], sill); shape.lineTo(q[0], q[3]); shape.lineTo(q[1], q[3]); shape.lineTo(q[1], sill);
+      at = q[1];
     }
-    for (const [a, b] of spans) emitBox(lx0, lx1, a, Math.min(b, top), t);
-
-    // Rebar left standing where the top spalled off.
-    if (rebar && top < h * 0.92 && rnd() < 0.30) {
-      const p = toWorld(lx0 + cw * 0.5 - w * 0.5, (rnd() - 0.5) * t * 0.5);
-      const len = 0.25 + rnd() * 0.75;
-      const g = cyl(0.014, 0.014, len, 4);
-      place(g, p.x, y + top + len * 0.5, p.z,
-        (rnd() - 0.5) * 0.5, rnd() * 3.14, (rnd() - 0.5) * 0.5);
-      B.add('metal', g, 0x8a5a3a, { rnd, grime: 0 });
-    }
+  }
+  shape.lineTo(w, sill);
+  for (let i = nTop; i >= 0; i--) {
+    let [lx, y1] = top[i];
+    const g = isGate(lx);
+    if (g && g[4] <= g[3] + 0.12) y1 = sill + 0.05;                       // collapsed through the door
+    for (const q of notches) if (q[2] > sill + 0.05 && lx > q[0] && lx < q[1]) y1 = Math.min(y1, q[2]);
+    if (matId === 'brick' && i < nTop) shape.lineTo(clamp(lx + w / nTop, 0, w), y1);
+    shape.lineTo(lx, y1);
+  }
+  shape.closePath();
+  for (const [x0, x1, y0, y1] of holes) {
+    const p = new THREE.Path();
+    p.moveTo(x0, y0); p.lineTo(x0, y1); p.lineTo(x1, y1); p.lineTo(x1, y0); p.closePath();
+    shape.holes.push(p);
+  }
+  {
+    const g = new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false, curveSegments: 1 });
+    g.translate(-w * 0.5, 0, -t * 0.5);
+    // `toWorld` turns the opposite way to Euler Y.
+    place(g, x, y, z, 0, -yaw, 0);
+    B.add(matId, g, color, { groundY, rnd, grime: 0.42, span: h * 0.5, jitter: 0.03 });
+  }
+  // Joinery: frames, sills and a mullion or two that outlived the glass.
+  const frameCol = [0xb9ae96, 0x7d9a94, 0x9a8a70, 0x8c7a62][(rnd() * 4) | 0];
+  const bar = (lx, ly, bw, bh, bd, col = frameCol, lz = 0, mat = 'wood', rz = 0) => {
+    const p = toWorld(lx - w * 0.5, lz);
+    const g = box(bw, bh, bd); place(g, p.x, y + ly, p.z, 0, -yaw, rz);
+    B.add(mat, g, col, { rnd, grime: 0.25, span: 2, jitter: 0.1 });
+  };
+  for (const [x0, x1, y0, y1] of holes) {
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = x1 - x0, hh = y1 - y0, fw = 0.075;
+    if (matId === 'metal') continue;
+    bar(cx, y0 - 0.05, hw + 0.24, 0.10, t + 0.16, 0xa9a294, 0, 'concrete');
+    bar(cx, y1 + 0.09, hw + 0.30, 0.18, t + 0.07, 0xa9a294, 0, 'concrete');
+    bar(x0 + fw / 2, cy, fw, hh, 0.12); bar(x1 - fw / 2, cy, fw, hh, 0.12);
+    bar(cx, y1 - fw / 2, hw, fw, 0.12); bar(cx, y0 + fw / 2, hw, fw, 0.12);
+    const nm = hw > 1.6 ? 2 : 1;
+    for (let q = 1; q <= nm; q++) if (rnd() < 0.72) bar(x0 + (hw * q) / (nm + 1), cy, 0.045, hh, 0.06);
+    if (rnd() < 0.6) bar(cx, y0 + hh * 0.52, hw, 0.045, 0.06);
+    if (rnd() < 0.30) for (let q = 0; q < 3; q++) if (rnd() < 0.75) bar(cx, y0 + hh * (0.2 + q * 0.3), hw + 0.22, 0.17, 0.035, 0x8f8169, -t * 0.5 - 0.03, 'wood', (rnd() - 0.5) * 0.16);
+  }
+  for (const q of doors) {
+    if (q[4] <= q[3] + 0.12 || matId === 'metal') continue;
+    bar(q[0] + 0.05, (q[3] + sill) / 2, 0.10, q[3] - sill, t + 0.05); bar(q[1] - 0.05, (q[3] + sill) / 2, 0.10, q[3] - sill, t + 0.05);
+    bar((q[0] + q[1]) / 2, q[3] - 0.05, q[1] - q[0], 0.10, t + 0.05);
+  }
+  if (rebar) for (let i = 0; i < cols; i++) {
+    if (heights[i] > h * 0.92 || rnd() > 0.42) continue;
+    const lx = (i + rnd()) * cw, p = toWorld(lx - w * 0.5, (rnd() - 0.5) * t * 0.6), len = 0.3 + rnd() * 0.9;
+    const g = cyl(0.012, 0.012, len, 5);
+    place(g, p.x, y + topAt(lx) + len * 0.42, p.z, (rnd() - 0.5) * 0.7, rnd() * 3.14, (rnd() - 0.5) * 0.7);
+    B.add('metal', g, 0x7a4a2c, { rnd, grime: 0 });
   }
 
   // Lintels above openings — sagging, occasionally fallen.
@@ -438,10 +495,10 @@ export function wall(B, matId, o) {
     if (op.lintel === false) continue;
     const lx = op.x + op.w * 0.5 - w * 0.5;
     const oy = op.y + op.h;
-    if (oy > Math.max(...heights)) continue;
+    if (op.y > sill + 0.05 || topAt(op.x + op.w * 0.5) < oy + 0.12) continue;
     const p = toWorld(lx, 0);
     const g = box(op.w + 0.3, 0.18, t * 1.25);
-    place(g, p.x, y + oy + 0.09, p.z, 0, yaw, (rnd() - 0.5) * 0.05);
+    place(g, p.x, y + oy + 0.09, p.z, 0, -yaw, (rnd() - 0.5) * 0.03);
     B.add(matId === 'brick' ? 'concrete' : matId, g, color, { groundY, rnd });
   }
 
@@ -450,14 +507,14 @@ export function wall(B, matId, o) {
     for (let i = 0; i < cols; i++) {
       const lost = h - heights[i];
       if (lost < h * 0.22 || rnd() > 0.42) continue;
-      const n = 1 + (rnd() * 2.4) | 0;
+      const n = matId === 'brick' ? 5 + (rnd() * 7) | 0 : 1 + (rnd() * 2.4) | 0;
       for (let k = 0; k < n; k++) {
         const lx = (i + rnd()) * cw - w * 0.5;
         const lz = (rnd() - 0.5) * 1.9 + Math.sign(rnd() - 0.5) * 0.35;
         const p = toWorld(lx, lz);
         const s = 0.10 + rnd() * 0.22;
-        const g = box(s * (1 + rnd()), s * 0.7, s * (0.7 + rnd()));
-        place(g, p.x, y + s * 0.35, p.z, rnd() * 0.6, rnd() * 3.14, rnd() * 0.6);
+        const g = matId === 'brick' ? box(0.21, 0.065, 0.10) : lump(s * 0.8, 1, rnd, 0.7, 0.3);
+        place(g, p.x, y + s * 0.2, p.z, rnd() * 0.9, rnd() * 3.14, rnd() * 0.9);
         B.add(matId, g, color, { groundY, rnd, grime: 0.55, span: 0.8 });
       }
     }

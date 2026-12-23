@@ -75,6 +75,8 @@ export const DEFAULT_ITEMS = {
     effect: '+15 HP, +2 RADS', mesh: 'bottle',
     desc: 'Still fizzy. That should worry you more than the rads.',
   }),
+  mongrel_meat: D('mongrel_meat', 'MONGREL MEAT', 'aid', 0.8, 8, { effect: '+10 HP', mesh: 'fruit', desc: 'Stringy. Cook it twice.' }),
+  roach_meat: D('roach_meat', 'ROACH MEAT', 'aid', 0.4, 4, { effect: '+10 HP', mesh: 'fruit', desc: 'Tastes the way the vault smelled.' }),
   mutfruit: D('mutfruit', 'MUTFRUIT', 'aid', 0.2, 6, {
     effect: '+8 HP, +4 RADS', mesh: 'fruit',
     desc: 'Purple, dense, and faintly warm to the touch.',
@@ -84,10 +86,15 @@ export const DEFAULT_ITEMS = {
   ammo_10mm: D('ammo_10mm', '10MM ROUND', 'ammo', 0.01, 1, { mesh: 'ammo', desc: 'Case-hardened. Common as dust.' }),
   ammo_308: D('ammo_308', '.308 CARTRIDGE', 'ammo', 0.02, 3, { mesh: 'ammo', desc: 'Rifle round. Worth trading for.' }),
   ammo_shell: D('ammo_shell', '12GA SHELL', 'ammo', 0.03, 2, { mesh: 'shell', desc: 'Paper hull, brass base. Half of them are reloads.' }),
+  ammo_556: D('ammo_556', '5.56 ROUND', 'ammo', 0.01, 2, { mesh: 'ammo', desc: 'Belt-fed appetite. Buy in bulk.' }),
+  ammo_plasma: D('ammo_plasma', 'PLASMA CARTRIDGE', 'ammo', 0.06, 12, { mesh: 'cell', desc: 'Green, warm, and ticking.' }),
+  ammo_fusion: D('ammo_fusion', 'FUSION CORE', 'ammo', 1.5, 120, { mesh: 'cell', desc: 'Runs a town for a winter, or a minigun for a minute.' }),
+  ammo_frag: D('ammo_frag', 'FRAG GRENADE', 'ammo', 0.5, 25, { mesh: 'can', desc: 'Pin, spoon, distance. In that order.' }),
+  ammo_molotov: D('ammo_molotov', 'MOLOTOV', 'ammo', 0.6, 18, { mesh: 'bottle', desc: 'Two parts lamp oil, one part grudge.' }),
   ammo_cell: D('ammo_cell', 'MICROFUSION CELL', 'ammo', 0.05, 8, { mesh: 'cell', desc: 'Sealed fusion cell. Do not puncture.' }),
 
   // ------------------------------------------------------------------- misc
-  bobby_pin: D('bobby_pin', 'BOBBY PIN', 'misc', 0.01, 1, { mesh: 'pin', desc: 'The wasteland\'s master key.' }),
+  bobbypin: D('bobbypin', 'BOBBY PIN', 'misc', 0.01, 1, { mesh: 'pin', desc: 'The wasteland\'s master key.' }),
   holotape_blank: D('holotape_blank', 'BLANK HOLOTAPE', 'misc', 0.1, 12, { mesh: 'holotape', desc: 'Reel-to-reel cartridge. Erasable, mostly.' }),
   stealth_boy: D('stealth_boy', 'PHANTOM FIELD UNIT', 'misc', 2.0, 380, { mesh: 'stealthboy', desc: 'Wrist-mounted refraction field. Gives you a headache and thirty seconds.' }),
   key_maintenance: D('key_maintenance', 'MAINTENANCE KEY', 'misc', 0.0, 0, { mesh: 'key', desc: 'Brass, stamped SUB-LVL 2.' }),
@@ -102,11 +109,7 @@ export const DEFAULT_ITEMS = {
 
 /** Reasonable starting kit, used only if nothing else has stocked the player. */
 export const STARTER_KIT = [
-  ['pistol_10mm', 1], ['pipe_wrench', 1], ['vault_suit', 1], ['leather_armor', 1],
-  ['goggles', 1], ['stimpak', 5], ['radaway', 2], ['radx', 3], ['atom_cola', 2],
-  ['mutfruit', 4], ['ammo_10mm', 84], ['ammo_308', 22], ['ammo_shell', 12],
-  ['bobby_pin', 9], ['stealth_boy', 1], ['tin_can', 3], ['duct_tape', 2],
-  ['gear_assembly', 2], ['circuit_board', 1], ['desk_fan', 1],
+  ['vault_suit', 1], ['leather_armor', 1], ['goggles', 1], ['stimpak', 3], ['radaway', 1], ['atom_cola', 2], ['bobbypin', 6],
 ];
 
 export const CATEGORY_TABS = [

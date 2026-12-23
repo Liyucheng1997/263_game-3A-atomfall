@@ -21,6 +21,8 @@ import { basisQuat } from '../anim/IK.js';
  */
 
 const GRAVITY = -19.5;
+/** What an impulse pushes against, kg. A rifle hit (120) is a 2 m/s shove. */
+const BODY_MASS = 52;
 const SUBSTEP = 1 / 60;
 const ITERATIONS = 8;
 const MAX_STEP = 0.19;
@@ -197,8 +199,10 @@ export class Ragdoll {
     for (let i = 0; i < this.boneCount; i++) {
       if (this.invMass[i] === 0) continue;
       const b = this.spec.bones[i];
-      const w = (!limbHint || b.limb === limbHint) ? 1 : 0.28;
-      const k = w * scale * this.invMass[i] * dt;
+      // Shared out over the whole body. Dividing by each bone's own mass gave
+      // hands and feet 20 m/s and they towed the corpse over the horizon.
+      const w = !limbHint ? 1 : b.limb === limbHint ? 1.9 : 0.8;
+      const k = w * scale * dt / BODY_MASS;
       const vx = clamp(impulse.x * k, -0.55, 0.55);
       const vy = clamp(impulse.y * k, -0.55, 0.55);
       const vz = clamp(impulse.z * k, -0.55, 0.55);

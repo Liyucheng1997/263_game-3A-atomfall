@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries as _merge } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
  * GeoKit — the machinist's toolbox.
@@ -13,6 +14,13 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
  * All builders return an un-indexed BufferGeometry in model space so
  * `mergeGeometries` can fuse a whole sub-assembly into one draw call.
  */
+
+/** `aEdge` marks chamfers for edge wear; parts without any get zeros. */
+function withEdges(geo) {
+  if (!geo.attributes.aEdge) geo.setAttribute('aEdge', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count), 1));
+  return geo;
+}
+const mergeGeometries = (list, groups) => _merge(list.map(withEdges), groups);
 
 const _m4 = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -100,12 +108,18 @@ export function bevelBox(w, h, d, c = 0.006) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+  // 36 face vertices first, then chamfers and corners: those are the edges.
+  const edge = new Float32Array(pos.length / 3).fill(1);
+  edge.fill(0, 0, 36);
+  g.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
+  g.userData.box = [w, h, d];
   return g;
 }
 
 /** A wedge/taper: box whose +Z face is scaled by `k`. Good for slide noses. */
 export function taperBox(w, h, d, k = 0.7, c = 0.005) {
   const g = bevelBox(w, h, d, c);
+  g.userData = {};
   const p = g.attributes.position;
   const hz = d * 0.5;
   for (let i = 0; i < p.count; i++) {
@@ -287,7 +301,9 @@ export function plane(w, h) {
 /** Rounded slab for stocks / grips — a bevel box squeezed along a curve. */
 export function stockBlock(len, h, w, opts = {}) {
   const { combRise = 0.012, toeDrop = 0.02, taper = 0.78, c = 0.006 } = opts;
-  const g = bevelBox(len, h, w, c);
+  // Rounded, not chamfered: this is the part of a gun a cheek goes on.
+  void c;
+  const g = new RoundedBoxGeometry(len, h, w, 5, Math.min(h, w) * 0.40);
   const p = g.attributes.position;
   const hl = len * 0.5;
   for (let i = 0; i < p.count; i++) {
@@ -389,6 +405,13 @@ export class PartBuilder {
    * @param {{p?:number[], r?:number[], s?:number|number[], uv?:number, keepUv?:boolean}} [t]
    */
   add(geo, matKey, t = undefined) {
+    // Steel is milled, timber is rasped: the same block in wood gets a hand's
+    // worth of radius instead of a machinist's chamfer.
+    if (geo.userData.box && (matKey === 'wood' || matKey === 'oldWood')) {
+      const [w, h, d] = geo.userData.box;
+      geo.dispose();
+      geo = new RoundedBoxGeometry(w, h, d, 5, Math.min(w, h, d) * 0.36);
+    }
     transformGeo(geo, t);
     if (!t?.keepUv) triplanarUV(geo, t?.uv ?? this.uvScale);
     if (geo.index) {
@@ -396,6 +419,7 @@ export class PartBuilder {
       geo.dispose();
       geo = ni;
     }
+    withEdges(geo);
     this.tris += triCount(geo);
     this._nodes.get(this._cur).parts.push({ geo, matKey });
     return this;

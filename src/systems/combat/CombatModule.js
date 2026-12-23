@@ -3,6 +3,7 @@ import { clamp, lerp, mulberry32 } from '../../core/Noise.js';
 import { MaterialLibrary } from './MaterialLibrary.js';
 import { CombatEffects, surfaceFx } from './Effects.js';
 import { Viewmodel } from './Viewmodel.js';
+import { prebakeHands } from './weapons/HandSculpt.js';
 import { Ballistics } from './Ballistics.js';
 import { ArmorSystem, applyResistance, resistanceCurve } from './ArmorSystem.js';
 import { WeaponInstance } from './WeaponInstance.js';
@@ -29,12 +30,13 @@ export class CombatModule {
     this.label = 'ARMING ORDNANCE';
     this.order = 34;
 
+    this._hands = prebakeHands();
     this.rng = mulberry32(0xB01715);
     this.state = 'idle';
     this.fireEnabled = true;
     this.inputBlocked = false;
 
-    this.quickslots = [...DEFAULT_QUICKSLOTS];
+    this.quickslots = ['pistol10mm', 'baseballBat', null, null, null, null, null, null, null];
     /** @type {Map<string, WeaponInstance>} */
     this.owned = new Map();
     this.weapon = null;
@@ -73,6 +75,7 @@ export class CombatModule {
     this.mats.buildEnvironment(ctx.renderer);
     await new Promise((r) => setTimeout(r, 0));
 
+    await this._hands;
     this.effects = new CombatEffects(ctx, this.mats);
     this.ballistics = new Ballistics(ctx);
     this.armor = new ArmorSystem(ctx);
@@ -106,7 +109,8 @@ export class CombatModule {
       }
       st.setFlag('combat:seeded');
     }
-    for (const id of this.quickslots) {
+    // One pistol, one bat. The rest of the arsenal is out there on somebody.
+    for (const id of ['pistol10mm', 'baseballBat']) {
       if (id && !this.owned.has(id)) {
         this.owned.set(id, new WeaponInstance(id, { condition: 0.68 + this.rng() * 0.3 }));
       }
@@ -115,13 +119,16 @@ export class CombatModule {
 
   _wireEvents(ctx) {
     const block = (v) => { this.inputBlocked = v; };
-    ctx.bus.on('pipboy:opened', () => block(true));
-    ctx.bus.on('pipboy:closed', () => block(false));
+    // Both hands are busy with the Armlink: the gun drops out of shot.
+    ctx.bus.on('pipboy:opened', () => { block(true); this.viewmodel.stowed = true; });
+    ctx.bus.on('pipboy:closed', () => { block(false); this.viewmodel.stowed = false; });
+    ctx.bus.on('pipboy:equipWeapon', ({ defId }) => { if (WEAPON_DEFS[defId]) this.equip(defId); });
     ctx.bus.on('dialogue:opened', () => block(true));
     ctx.bus.on('dialogue:closed', () => block(false));
     ctx.bus.on('vats:enter', () => { this._vatsActive = true; this.setFireEnabled(false); });
     ctx.bus.on('vats:exit', () => { this._vatsActive = false; this.setFireEnabled(true); });
     ctx.bus.on('player:died', () => { this.setFireEnabled(false); this.holster(true); });
+    ctx.bus.on('game:reloaded', () => { this.setFireEnabled(true); this.holster(false); });
     ctx.bus.on('engine:quality', ({ level }) => this.effects.setQuality(level));
   }
 
@@ -161,7 +168,16 @@ export class CombatModule {
   }
 
   holster(v = true) {
-    if (v === this.holstered) return;
+    // Changing your mind mid-holster has to work. Closing a conversation inside
+    // the holster animation used to return early here and let the clip finish,
+    // which put the gun away for good.
+    if (!v && this.state === 'holstering') {
+      this.viewmodel.stopClip();
+      this.state = 'idle';
+      this.holstered = false;
+      return;
+    }
+    if (v === this.holstered || (v && this.state === 'holstering')) return;
     if (v) {
       const prev = this.weapon;
       if (!prev) { this.holstered = true; return; }
@@ -281,7 +297,13 @@ export class CombatModule {
     } else if (def?.fireMode === 'burst') {
       if (justPressed) this.fire();
     } else if (justPressed) {
-      this.fire();
+      // A click a hair early is a shot, not a mistake: hold it until the
+      // action closes instead of swallowing it.
+      if (!this.fire()) this._buffered = 0.16;
+    }
+    if (this._buffered > 0) {
+      this._buffered -= dt;
+      if (this._canFire() && this.fire()) this._buffered = 0;
     }
 
     // Idle inspect: if the player stands still with a gun out, they fidget.
@@ -958,7 +980,7 @@ export class CombatModule {
   selectSlot(index) {
     const id = this.quickslots[index];
     if (!id) return false;
-    if (this.weapon?.id === id) { this.holster(!this.holstered); return true; }
+    if (this.weapon?.id === id) { if (this.holstered) this.holster(false); return true; }
     return this.equip(id);
   }
 
@@ -1013,6 +1035,7 @@ export class CombatModule {
       equippedWeapon: () => (this.weapon ? this.describe(this.weapon) : null),
       equippedInstance: () => this.weapon,
       weaponDefs: WEAPON_DEFS,
+      materials: this.mats,
       armorDefs: ARMOR_DEFS,
       ammoDefs: AMMO_DEFS,
       modDefs: MOD_DEFS,
@@ -1045,7 +1068,20 @@ export class CombatModule {
       quickslots: () => [...this.quickslots],
       setQuickslot: (i, id) => { this.quickslots[i] = id; },
       ownedWeapons: () => [...this.owned.values()].map((w) => this.describe(w)),
+      /** Owned weapons and slots as plain data, for the save file. */
+      serialize: () => ({ slots: [...this.quickslots], current: this.weapon?.id ?? null, owned: [...this.owned.values()].map((w) => w.serialize()) }),
+      restore: (d) => {
+        if (!d?.owned) return;
+        this.owned.clear();
+        for (const w of d.owned) if (WEAPON_DEFS[w.id]) this.owned.set(w.id, WeaponInstance.deserialize(w));
+        this.quickslots = d.slots ?? this.quickslots;
+        this.equip(d.current && this.owned.has(d.current) ? d.current : 'pistol10mm', { instant: true });
+      },
       giveWeapon: (id, opts) => {
+        if (WEAPON_DEFS[id] && !this.quickslots.includes(id)) {
+          const free = this.quickslots.indexOf(null);
+          if (free >= 0) this.quickslots[free] = id;
+        }
         if (!WEAPON_DEFS[id]) return false;
         this.owned.set(id, new WeaponInstance(id, opts));
         this._updateCarryWeight();

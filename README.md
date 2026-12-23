@@ -19,9 +19,14 @@ npm run build    # production bundle -> dist/
 > Halloran, Meridian, Thresher — and no third-party trademark, asset or code is
 > included. All content is procedurally generated at runtime.
 
-Click to lock the pointer. `WASD` move · `Shift` sprint · `Ctrl/C` crouch ·
-`Space` jump · `Tab` ARMLINK · `Q` V.A.T.S. · `E` interact · `R` reload ·
-`1-9` weapon slots · `O` settings · `P` perf readout.
+Click to lock the pointer. `WASD` move · `Shift` sprint · `C` crouch, or slide
+out of a sprint · `Space` jump, and climb a ledge you jump at · `Mouse 1/2` fire
+and aim · `R` reload · `V` bash · `1-9` weapons · `Q` V.A.T.S. · `E` use, and
+search a body · `Z` stimpak · `F` torch · `Tab` ARMLINK · `O` settings · `P` perf
+readout · `Esc` pause.
+
+The game saves itself (every 30 s, on pausing, on quest progress) to
+`localStorage`. Press `N` on the boot screen, or use the pause menu, to start over.
 
 ---
 
@@ -29,13 +34,14 @@ Click to lock the pointer. `WASD` move · `Shift` sprint · `Ctrl/C` crouch ·
 
 | System | Highlights |
 |---|---|
-| **Terrain** | 1600 m heightfield: droplet hydraulic erosion, thermal slumping to the angle of repose, flow-accumulation gullies, a blast crater with vitrified pan and ejecta rays. Quadtree LOD, 8-layer height-blended triplanar splat. |
-| **World** | 12-structure town with 7 enterable interiors, elevated interstate with a collapsed span, vault door, drive-in, relay mast, ~9 000 instanced props, ~1 960 collision AABBs. |
+| **Terrain** | 1600 m heightfield: droplet hydraulic erosion, thermal slumping, flow-accumulation gullies, a blast crater with vitrified pan. Quadtree LOD, 8 height-blended ground layers whose albedo, height and normals are composed on the GPU at boot (`GroundForge.js`) into texture arrays, with parallax up close. |
+| **World** | A lived-in camp at Kettle Spring, a 12-structure town with 7 enterable interiors, elevated interstate, vault door, drive-in, relay mast. Rocks, trees, scrub and car wrecks are sculpted, not assembled; a GPU grass field follows the camera; ~1 900 collision AABBs. |
 | **Environmental storytelling** | 22 authored vignettes, none of them labelled. Nine skeletons still queuing at a door that never opened. A cellar with 411 tally marks, the last stroke unfinished. A checkpoint whose sandbags face *away* from the city, all the brass on the soldiers' side. |
-| **Rendering** | Rayleigh/Mie sky with two cloud decks, stars, moon and aurora. `AtmospherePass` does SSAO and analytic aerial perspective off one depth buffer, sharing the sky's own scattering GLSL so distance lifts toward the sky rather than hitting a fog wall. God rays, 10 cross-faded grades, 6 weather states. |
+| **Rendering** | Three cascaded shadow maps with contact-hardening penumbrae, temporal anti-aliasing, ground-truth ambient occlusion, volumetric sun shafts marched through the cascades, a progressively rendered volumetric cloud dome, auto exposure, aerial perspective sharing the sky's scattering. Rayleigh/Mie sky, 10 grades, 6 weather states. |
 | **Art** | Periodic Perlin/Worley (seamless tiling), spectral fBm that drops sub-6-texel octaves, ORM channel packing, 30 materials + 94 aliases, 9 sign styles, 36 decals, 82-colour palette. |
-| **Weapons** | 12 procedural weapons from a chamfered-box kit, per-node/per-material merging (a 60-piece rifle draws in ~6 calls), spring sway from camera-rotation velocity, accumulating muzzle climb, analytically solved ADS, two-bone IK arms with hands parented into the weapon so reloads drag the arm. |
-| **Entities** | 10 archetypes / 21 variants in 22.6k triangles total. 21-bone procedural rigs, distance-driven gait with world-locking foot IK, verlet ragdoll that sleeps at 1.4 s and settles without sinking, dismemberment, HSM AI with a detection meter, cover seeking, ghoul dormancy. |
+| **Weapons** | 12 procedural weapons with worn edges, straight-grained wood and sculpted gloved hands. Aperture, notch, reflex and scoped sights solved analytically onto the optical axis; spring sway, accumulating muzzle climb, two-bone IK arms parented into the weapon. |
+| **Entities** | 10 archetypes / 21 variants. People, dogs and roaches are sculpted from signed distance fields in web workers (`src/entities/sculpt/`), meshed, auto-skinned and given baked occlusion and three LODs. Distance-driven gait with foot IK, verlet ragdolls, dismemberment, HSM AI with a detection meter and cover seeking. |
+| **Survival loop** | Fight, search the bodies, patch up, follow the marker, get paid. Weapons are taken off whoever was carrying them; clearing a camp pays a bounty and stays cleared; everything is autosaved (`src/systems/survival/`). |
 | **V.A.T.S.** | Rayleigh hit-chance model with eight declared penalty factors and raycast-sampled visibility. Time 1 → 0.06 → 0.18 with a 0.05 impact crush; never paused. Cinematic rig cuts *on* the shot; kill cam tracks the ragdoll. |
 | **ARMLINK** | A physical 3D device on the forearm. CRT shader with barrel distortion, aperture grille, phosphor persistence, halation and convergence error. 1-bit blitted font. 17 sub-tabs. The selected item's real mesh renders to a target and composites into the raster. |
 | **HUD** | DOM/CSS/SVG — **zero draw calls**, 0.28–0.44 ms/frame. Segmented bars, needle rad gauge, compass tape, spread-driven crosshair, directional damage arcs. |
@@ -125,3 +131,11 @@ looks like success from the inside.
   aperture grille and 384 scanlines are sub-pixel at the size the ARMLINK tube
   occupies, so they resolved into a flat grey veil. Coarsening to 118/150 —
   technically wrong — looks right.
+- **A program's variant depends on where it is drawn.** Warming shaders with
+  `compileAsync(scene)` compiled versions nobody used; the first frame then built
+  sixty more, serially, for nine seconds. `Engine.warm()` walks a whole frame
+  with drawing swapped for compiling instead.
+- **Clear the callback after calling it.** `ClipPlayer` dropped its listener before
+  reporting `end`, so equipping never finished and the new gun could not fire.
+- **A bounding sphere reaches the corners.** Terrain tiles measured theirs to the
+  edge, and the ground under the player was culled at some angles.

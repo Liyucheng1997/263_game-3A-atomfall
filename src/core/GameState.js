@@ -52,6 +52,8 @@ export class GameState {
     };
 
     this.player.skills = this._initialSkills();
+    // Vitals follow the attributes from the first second, not the first level-up.
+    { const d = this.derived(); Object.assign(this.player, { maxHp: d.maxHp, hp: d.maxHp, maxAp: d.maxAp, ap: d.maxAp, maxCarryWeight: d.maxCarryWeight }); }
 
     /**
      * Free-form persistent store for modules that need to remember things
@@ -340,6 +342,24 @@ export class GameState {
     this.discovered.add(locationId);
     this.awardXp(15, `discovered ${label}`);
     this.bus.emit('world:discovered', { locationId, label });
+  }
+
+  /** Inverse of `serialize()`. Unknown or missing fields keep their defaults. */
+  deserialize(json) {
+    const d = JSON.parse(json);
+    Object.assign(this.player, d.player);
+    this.inventory = d.inventory ?? [];
+    Object.assign(this.equipped, d.equipped);
+    this.quests = new Map(d.quests ?? []);
+    this.factions = new Map(d.factions ?? []);
+    this.memory = new Map(d.memory ?? []);
+    this.flags = new Set(d.flags ?? []);
+    this.discovered = new Set(d.discovered ?? []);
+    Object.assign(this.world, d.world);
+    Object.assign(this.stats, d.stats);
+    this.player.effects = [];
+    this.refreshDerived();
+    this.bus.emit('state:restored');
   }
 
   serialize() {

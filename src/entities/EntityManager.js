@@ -87,6 +87,19 @@ export class EntityManager {
     this._rng = mulberry32(hashSeed('atomfall:entities'));
     this._unsub = [];
     this._packCounters = new Map();
+
+    // Start sculpting the cast the moment the module exists. It runs on a
+    // worker pool, so it overlaps the whole of world generation.
+    this.factory = new RigFactory();
+    const batch = [];
+    for (const id of DEF_IDS) {
+      const def = DEFS[id];
+      for (let v = 0; v < (def.variants?.length ?? 1); v++) batch.push([def, v]);
+      // Named one-off wardrobes: DIALOGUE spawns these during its own init.
+      for (const look of Object.keys(def.looks ?? {})) batch.push([def, look]);
+    }
+    const t0 = performance.now();
+    this._warm = this.factory.prebake(batch).then(() => { this._sculptMs = Math.round(performance.now() - t0); });
   }
 
   // ------------------------------------------------------------------ boot
@@ -94,7 +107,7 @@ export class EntityManager {
   async init(ctx) {
     this.ctx = ctx;
     this.mats = materials();
-    this.factory = new RigFactory();
+    this.factory.setSurfaces(ctx.get('world')?.surfaces?.arch);
 
     const world = ctx.get('world');
     this.env = {
@@ -118,31 +131,8 @@ export class EntityManager {
 
     // Pre-bake one geometry per archetype variant so the first raider the
     // player meets does not cost a hitch. Yield so the boot terminal paints.
-    let built = 0;
-    let lastYield = performance.now();
-    const yieldIfSlow = async () => {
-      // Yield on a time budget, not a counter — a busy tab can turn a
-      // setTimeout(0) into hundreds of milliseconds.
-      if (performance.now() - lastYield > 14) {
-        await new Promise((r) => setTimeout(r, 0));
-        lastYield = performance.now();
-      }
-    };
-    for (const id of DEF_IDS) {
-      const def = DEFS[id];
-      for (let v = 0; v < (def.variants?.length ?? 1); v++) {
-        this.factory.geometry(def, v);
-        built++;
-        await yieldIfSlow();
-      }
-      // named one-off wardrobes for scripted speakers (DIALOGUE spawns these
-      // during its own init, and a cold bake there would hitch the boot)
-      for (const look of Object.keys(def.looks ?? {})) {
-        this.factory.geometry(def, look);
-        built++;
-        await yieldIfSlow();
-      }
-    }
+    await this._warm;
+    const built = this.factory.stats.geometries;
 
     this._updatePlayer(ctx);
     this.spawner.plan(ctx);
@@ -150,11 +140,42 @@ export class EntityManager {
     ctx.provide('entities', this._api());
     this._installDebug();
 
-    console.info(`[entities] ${built} rigs baked (${this.factory.stats.triangles} tris total), `
+    console.info(`[entities] ${built} rigs sculpted in ${this._sculptMs}ms (${this.factory.stats.triangles} tris total), `
       + `${this.spawner.stats.planned} spawn points planned`);
   }
 
+  /**
+   * Put the gun they are shooting you with in their hand. COMBAT boots after
+   * this module, so early spawns are armed on the first frame it exists.
+   */
+  _arm(def, rig) {
+    if (def.combat?.kind !== 'ranged' && !def.combat?.prop) return;
+    if (def.rig.kind !== 'humanoid') return;
+    const combat = this.ctx.get('combat');
+    if (!combat?.createWorldModel) { (this._unarmed ??= []).push([def, rig]); return; }
+    const hand = rig.boneByName.get('handR');
+    const gun = combat.createWorldModel(def.combat.prop ?? 'pistol10mm');
+    if (!hand || !gun) return;
+    const S = rig.spec.metrics?.S ?? 1;
+    // The hand bone runs down the fingers; a pistol's bore runs along −Z and
+    // its grip along −Y, so the gun is laid across the palm, muzzle forward.
+    gun.position.set(0.012 * S, 0.072 * S, 0.010 * S);
+    gun.rotation.set(-Math.PI / 2, 0, Math.PI, 'YXZ');
+    gun.scale.setScalar(1.08);
+    gun.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    hand.add(gun);
+    rig.gun = gun;
+  }
+
   _bind(ctx) {
+    {
+      const done = ctx.bus.on('engine:booted', () => {
+        for (const [def, rig] of this._unarmed ?? []) this._arm(def, rig);
+        this._unarmed = null;
+        done?.();
+      });
+      this._unsub.push(done);
+    }
     const on = (ch, fn) => this._unsub.push(ctx.bus.on(ch, fn));
 
     on('player:footstep', ({ position, intensity = 0.7 }) => {
@@ -191,6 +212,8 @@ export class EntityManager {
 
   _api() {
     return {
+      /** Planned population, for bounties and saves. */
+      spawnRecords: () => this.spawner.records,
       spawn: (defId, position, opts) => this.spawn(defId, position, opts),
       spawnNpc: (defId, position, opts) => this.spawnNpc(defId, position, opts),
       faceNpc: (entity, point) => this.faceNpc(entity, point),
@@ -230,6 +253,7 @@ export class EntityManager {
     const vi = this._variantIndex(def, opts.variant);
 
     const rig = this.factory.create(def, vi, this.ctx.collision);
+    this._arm(def, rig);
     const e = new Entity(def, vi, rig, this);
     // A caller may claim a stable id (DIALOGUE keys its speakers by npcId and
     // looks them up through `byId`). Never let it collide with a live entity.
@@ -786,6 +810,8 @@ export class EntityManager {
       const dz = e.root.position.z - P.z;
       e.distance = Math.sqrt(dx * dx + dz * dz);
       e.lod = e.distance < 40 ? 0 : e.distance < 78 ? 1 : 2;
+      const wantGeo = e.distance < 18 ? e.mesh.userData.near : e.mesh.userData.far;
+      if (wantGeo && e.mesh.geometry !== wantGeo) e.mesh.geometry = wantGeo;
       e.setVisible(e.distance < 165);
 
       if (e.isAlive) {

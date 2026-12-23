@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries as _merge } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { triplanarUV } from '../../../systems/combat/GeoKit.js';
+import { handMaterial } from '../../../systems/combat/weapons/HandSculpt.js';
 import { mulberry32 } from '../../../core/Noise.js';
 import * as TEX from './DeviceTextures.js';
 
@@ -25,6 +28,9 @@ import * as TEX from './DeviceTextures.js';
 const ART_SAFE_IDS = new Set(['bakelite_cream']);
 
 // Front-face layout, in metres, relative to the housing centre.
+/** Where the forearm runs, in the mount frame. */
+export const ARM_AXIS = { y: -0.028, z: -0.022 };
+
 export const FACE = {
   halfW: 0.082,
   halfH: 0.056,
@@ -76,25 +82,26 @@ const SCREEN_LIGHT_INTENSITY = 0.030;
  */
 const FACE_CURVE = 0.062;
 
+/** Give every part the same attribute layout so any mix can be merged. */
+function normalise(g) {
+  if (g.index) g = g.toNonIndexed();
+  if (!g.attributes.aEdge) g.setAttribute('aEdge', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count), 1));
+  return g;
+}
+const mergeGeometries = (list) => _merge(list.map(normalise), false);
+
+/** Round stock, always finely enough sided to stay round at arm's length. */
+const cyl = (r0, r1, h, seg = 12, ...rest) => new THREE.CylinderGeometry(r0, r1, h, Math.max(24, Math.min(64, Math.round(seg * 2.8))), ...rest);
+
+/** Radiused block; `aEdge` marks the radii so the paint wears through there. */
 function roundedBox(w, h, d, r, seg = 3) {
-  const g = new THREE.BoxGeometry(w, h, d, seg, seg, seg);
-  const p = g.attributes.position;
-  const ix = Math.max(w / 2 - r, 0);
-  const iy = Math.max(h / 2 - r, 0);
-  const iz = Math.max(d / 2 - r, 0);
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const cx = Math.min(Math.max(x, -ix), ix);
-    const cy = Math.min(Math.max(y, -iy), iy);
-    const cz = Math.min(Math.max(z, -iz), iz);
-    const dx = x - cx, dy = y - cy, dz = z - cz;
-    const len = Math.hypot(dx, dy, dz);
-    if (len > 1e-7) {
-      const k = r / len;
-      p.setXYZ(i, cx + dx * k, cy + dy * k, cz + dz * k);
-    }
+  const g = new RoundedBoxGeometry(w, h, d, Math.max(3, seg), Math.min(r, w * 0.49, h * 0.49, d * 0.49));
+  const n = g.attributes.normal, e = new Float32Array(n.count);
+  for (let i = 0; i < n.count; i++) {
+    const m = Math.max(Math.abs(n.getX(i)), Math.abs(n.getY(i)), Math.abs(n.getZ(i)));
+    e[i] = Math.min(1, (1 - m) * 4.2);
   }
-  g.computeVertexNormals();
+  g.setAttribute('aEdge', new THREE.BufferAttribute(e, 1));
   return g;
 }
 
@@ -136,7 +143,9 @@ function place(geo, x, y, z, rx = 0, ry = 0, rz = 0) {
 }
 
 export class PipBoyDevice {
-  constructor(ctx, screenMaterial) {
+  constructor(ctx, screenMaterial, arms) {
+    this._arms = arms;
+    this._mats = ctx.get('combat')?.materials ?? null;
     this.ctx = ctx;
     this.disposables = [];
     this._rnd = mulberry32(0xb015);
@@ -204,30 +213,28 @@ export class PipBoyDevice {
   }
 
   _buildMaterials() {
+    this._mapped = new Set();
     const paint = TEX.paintedHousing(0xb015);
     const metalTex = TEX.bareMetal();
     this.disposables.push(paint.albedo, paint.rough, metalTex);
 
-    this.matHousing = this._own(new THREE.MeshStandardMaterial({
-      map: paint.albedo, roughnessMap: paint.rough,
-      // Let the albedo speak: a heavy white lerp here was washing the paint's
-      // own chroma out on top of the neutralised key.
-      color: this._paletteColor('oliveDrab', 0xffffff).lerp(new THREE.Color(0xffffff), 0.52),
-      roughness: 1.0, metalness: 0.34,
-    }));
-
-    this.matMetal = this._own(new THREE.MeshStandardMaterial({
-      map: metalTex, roughness: 0.52, metalness: 0.88,
-    }));
-
-    this.matDark = this._own(new THREE.MeshStandardMaterial({
-      color: 0x2b2c26, roughness: 0.72, metalness: 0.25,
-    }));
+    // Same enamel, steel and bakelite as the guns, with the paint worn through
+    // on every radius. Private copies: the cuff needs its paint double-sided.
+    const lib = this._mats;
+    const from = (key, fallback, tune) => {
+      const m = lib ? lib.adopt(`armlink:${key}`, lib._create(key)) : this._own(new THREE.MeshStandardMaterial(fallback));
+      if (lib) this._mapped.add(m);
+      m.normalScale?.setScalar(0.07);          // read at 20 cm, not across a rifle
+      if (tune) tune(m);
+      return m;
+    };
+    this.matHousing = from('paintOlive', { map: paint.albedo, roughnessMap: paint.rough, metalness: 0.3 }, (m) => { m.color.multiplyScalar(0.95); m.metalness = 0.12; });
+    this.matMetal = from('wornSteel', { map: metalTex, roughness: 0.52, metalness: 0.88 }, (m) => { m.color.multiplyScalar(0.62); m.normalScale.setScalar(0.025); m.roughness = 0.5; });
+    this.matDark = from('blackPlastic', { color: 0x2b2c26, roughness: 0.72, metalness: 0.25 }, (m) => m.color.multiplyScalar(0.5));
 
     // Small moulded parts are exactly where ART's bakelite belongs — no bespoke
     // wear needed, and `materialForSize` keeps the grain at prop scale.
-    this.matBakelite = this._artMaterial('bakelite_cream', 0.05)
-      ?? this._own(new THREE.MeshStandardMaterial({ color: 0xc9be9a, roughness: 0.45, metalness: 0.0 }));
+    this.matBakelite = from('paintCream', { color: 0xc9be9a, roughness: 0.45, metalness: 0 }, (m) => { m.color.multiplyScalar(0.62); m.metalness = 0; m.roughness = 0.42; });
 
     const glassRough = TEX.glassWear();
     this.disposables.push(glassRough);
@@ -275,6 +282,7 @@ export class PipBoyDevice {
   }
 
   _add(geo, mat, parent = this.housing) {
+    if (this._mapped.has(mat)) { geo = normalise(geo); triplanarUV(geo, 15); }
     const m = new THREE.Mesh(geo, mat);
     parent.add(m);
     this.disposables.push(geo);
@@ -336,7 +344,7 @@ export class PipBoyDevice {
     ));
     const bezelGeo = new THREE.ExtrudeGeometry(bezelShape, {
       depth: bzD, bevelEnabled: true, bevelThickness: 0.0016,
-      bevelSize: 0.0013, bevelSegments: 2, curveSegments: 1,
+      bevelSize: 0.0013, bevelSegments: 4, curveSegments: 1,
     });
     // Kept out of the merged metal batch: ExtrudeGeometry is non-indexed and
     // mergeGeometries silently returns null when the batch mixes indexed and
@@ -352,7 +360,7 @@ export class PipBoyDevice {
 
     // Bezel screws, one per corner, each at its own careless angle.
     for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const head = new THREE.CylinderGeometry(0.0033, 0.0033, 0.0022, 8);
+      const head = cyl(0.0033, 0.0033, 0.0022, 8);
       head.rotateX(Math.PI / 2);
       metal.push(place(head, s.x + sx * (s.w / 2 + bz / 2), s.y + sy * (s.h / 2 + bz / 2), zf + bzD / 2 + 0.0009));
       const slot = new THREE.BoxGeometry(0.0052, 0.0009, 0.0012);
@@ -377,18 +385,18 @@ export class PipBoyDevice {
       // A cylinder's axis is +Y; its ends sit at ±len/2 along the rotated axis.
       antUp.set(0, 1, 0).applyEuler(antEuler).multiplyScalar(seg.len * 0.5);
       const centre = seg.at ? at : at.clone().add(antUp);
-      const g = new THREE.CylinderGeometry(seg.r1, seg.r0, seg.len, 7);
+      const g = cyl(seg.r1, seg.r0, seg.len, 7);
       metal.push(place(g, centre.x, centre.y, centre.z, ...seg.rot));
       antTipPos.copy(centre).add(antUp);
     }
     // Ferrule at the joint so the two sections read as swaged, not abutted.
-    const ferrule = new THREE.CylinderGeometry(0.0032, 0.0032, 0.005, 8);
+    const ferrule = cyl(0.0032, 0.0032, 0.005, 8);
     metal.push(place(ferrule, ...antSegs[0].at, ...antSegs[0].rot));
-    const antTip = new THREE.SphereGeometry(0.0024, 8, 6);
+    const antTip = new THREE.SphereGeometry(0.0024, 20, 14);
     metal.push(place(antTip, antTipPos.x, antTipPos.y, antTipPos.z));
 
     // Cable gland + armoured lead disappearing under the cuff.
-    const gland = new THREE.CylinderGeometry(0.0062, 0.0072, 0.010, 10);
+    const gland = cyl(0.0062, 0.0072, 0.010, 10);
     gland.rotateZ(Math.PI / 2);
     metal.push(place(gland, -F.halfW - 0.010, -0.022, 0.010));
 
@@ -397,7 +405,7 @@ export class PipBoyDevice {
     this._add(metalMerged, this.matMetal);
 
     // --- rivets --------------------------------------------------------------
-    const rivetGeo = new THREE.SphereGeometry(0.0022, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    const rivetGeo = new THREE.SphereGeometry(0.0019, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
     const spots = [];
     for (let i = 0; i < 9; i++) {
       const x = -F.halfW + 0.012 + (i / 8) * (F.halfW * 2 - 0.024);
@@ -524,23 +532,23 @@ export class PipBoyDevice {
     this.knob.position.set(F.knob.x, F.knob.y, F.front + 0.001);
     this.housing.add(this.knob);
 
-    const collar = new THREE.CylinderGeometry(F.knob.r, F.knob.r * 0.94, 0.017, 18, 1);
+    const collar = cyl(F.knob.r, F.knob.r * 0.94, 0.017, 18, 1);
     collar.rotateX(Math.PI / 2);
     const collarMesh = this._add(collar, this.matDark, this.knob);
     collarMesh.material = this.matDark;
     collar.computeVertexNormals();
 
     const knurl = [];
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2;
-      const rid = new THREE.BoxGeometry(0.0022, 0.0022, 0.017);
+    for (let i = 0; i < 44; i++) {
+      const a = (i / 44) * Math.PI * 2;
+      const rid = new THREE.BoxGeometry(0.0014, 0.0014, 0.017);
       knurl.push(place(rid, Math.cos(a) * F.knob.r, Math.sin(a) * F.knob.r, 0, 0, 0, a));
     }
     const knurlGeo = mergeGeometries(knurl, false);
     for (const k of knurl) k.dispose();
     this._add(knurlGeo, this.matDark, this.knob);
 
-    const cap = new THREE.CylinderGeometry(F.knob.r * 0.72, F.knob.r * 0.78, 0.006, 16);
+    const cap = cyl(F.knob.r * 0.72, F.knob.r * 0.78, 0.006, 16);
     cap.rotateX(Math.PI / 2);
     place(cap, 0, 0, 0.010);
     this._add(cap, this.matMetal, this.knob);
@@ -551,24 +559,24 @@ export class PipBoyDevice {
 
     // --- analogue rad gauge --------------------------------------------------
     const gg = FACE.gauge;
-    const bowl = new THREE.CylinderGeometry(gg.r, gg.r * 0.92, 0.008, 20);
+    const bowl = cyl(gg.r, gg.r * 0.92, 0.008, 20);
     bowl.rotateX(Math.PI / 2);
     place(bowl, gg.x, gg.y, F.front - 0.001);
     this._add(bowl, this.matMetal);
 
-    const faceGeo = new THREE.CircleGeometry(gg.r * 0.88, 24);
+    const faceGeo = new THREE.CircleGeometry(gg.r * 0.88, 64);
     this.gaugeFaceMesh = this._add(faceGeo, this.matGauge);
     this.gaugeFaceMesh.position.set(gg.x, gg.y, F.front + 0.0032);
 
     const needleGeo = mergeGeometries([
       place(new THREE.BoxGeometry(0.0016, gg.r * 0.78, 0.0012), 0, gg.r * 0.30, 0),
-      place(new THREE.CylinderGeometry(0.0022, 0.0022, 0.0016, 8).rotateX(Math.PI / 2), 0, 0, 0.0004),
+      place(cyl(0.0022, 0.0022, 0.0016, 8).rotateX(Math.PI / 2), 0, 0, 0.0004),
     ], false);
     this.needle = this._add(needleGeo, this.matDark);
     this.needle.position.set(gg.x, gg.y, F.front + 0.0042);
     this.needlePivot = this.needle;
 
-    const crystal = new THREE.CircleGeometry(gg.r * 0.94, 20);
+    const crystal = new THREE.CircleGeometry(gg.r * 0.94, 64);
     this.gaugeGlass = this._add(crystal, this.matGlass);
     this.gaugeGlass.position.set(gg.x, gg.y, F.front + 0.0058);
     this.gaugeGlass.renderOrder = 12;
@@ -579,10 +587,10 @@ export class PipBoyDevice {
     for (let i = 0; i < 3; i++) {
       const x = -0.070 + i * 0.017;
       const y = -0.0345;
-      const base = new THREE.CylinderGeometry(0.0052, 0.0058, 0.004, 10);
+      const base = cyl(0.0052, 0.0058, 0.004, 10);
       base.rotateX(Math.PI / 2);
       toggleBases.push(place(base, x, y, F.front - 0.001));
-      const collar2 = new THREE.CylinderGeometry(0.0032, 0.0038, 0.003, 8);
+      const collar2 = cyl(0.0032, 0.0038, 0.003, 8);
       collar2.rotateX(Math.PI / 2);
       toggleBases.push(place(collar2, x, y, F.front + 0.0025));
 
@@ -590,7 +598,7 @@ export class PipBoyDevice {
       pivot.position.set(x, y, F.front + 0.003);
       this.housing.add(pivot);
       const lever = mergeGeometries([
-        place(new THREE.CylinderGeometry(0.0014, 0.0019, 0.0105, 6).rotateX(Math.PI / 2), 0, 0, 0.0052),
+        place(cyl(0.0014, 0.0019, 0.0105, 6).rotateX(Math.PI / 2), 0, 0, 0.0052),
         place(new THREE.SphereGeometry(0.0026, 8, 6), 0, 0, 0.0112),
       ], false);
       this._add(lever, this.matBakelite, pivot);
@@ -601,7 +609,7 @@ export class PipBoyDevice {
     this._add(tb, this.matMetal);
 
     // --- five chunky action buttons -----------------------------------------
-    const btnGeo = new THREE.CylinderGeometry(0.0062, 0.0068, 0.0075, 12);
+    const btnGeo = cyl(0.0062, 0.0068, 0.0075, 12);
     btnGeo.rotateX(Math.PI / 2);
     this.buttons = new THREE.InstancedMesh(btnGeo, this.matBakelite, 5);
     this.buttons.frustumCulled = false;
@@ -616,7 +624,7 @@ export class PipBoyDevice {
 
     const bezelRing = [];
     for (const [x, y] of this._buttonHome) {
-      const ring = new THREE.CylinderGeometry(0.0078, 0.0082, 0.003, 12);
+      const ring = cyl(0.0078, 0.0082, 0.003, 12);
       ring.rotateX(Math.PI / 2);
       bezelRing.push(place(ring, x, y, F.front - 0.0015));
     }
@@ -676,7 +684,7 @@ export class PipBoyDevice {
     // r centred on z=0 reaches z=+r, which for any cuff big enough to fit a
     // forearm is well proud of the front of the casting — it then renders over
     // the bottom corner of the raster and looks like the screen is torn.
-    const shell = new THREE.CylinderGeometry(0.047, 0.051, 0.132, 18, 1, true, Math.PI * 0.08, Math.PI * 1.34);
+    const shell = cyl(0.047, 0.051, 0.132, 18, 1, true, Math.PI * 0.08, Math.PI * 1.34);
     shell.rotateZ(Math.PI / 2);
     place(shell, 0.004, -0.030, CUFF_Z);
     const shellMesh = this._add(shell, this.matHousing);
@@ -684,7 +692,7 @@ export class PipBoyDevice {
     shell.computeVertexNormals();
     shellMesh.material.side = THREE.DoubleSide;
 
-    const liner = new THREE.CylinderGeometry(0.0425, 0.0465, 0.124, 16, 1, true, Math.PI * 0.10, Math.PI * 1.30);
+    const liner = cyl(0.0425, 0.0465, 0.124, 16, 1, true, Math.PI * 0.10, Math.PI * 1.30);
     liner.rotateZ(Math.PI / 2);
     place(liner, 0.004, -0.030, CUFF_Z);
     const linerMesh = this._add(liner, this.matLeather);
@@ -693,7 +701,7 @@ export class PipBoyDevice {
     // Two buckled straps under the arm.
     const strapParts = [];
     for (const sx of [-0.038, 0.040]) {
-      const strap = new THREE.CylinderGeometry(0.0455, 0.0485, 0.013, 16, 1, true, Math.PI * 0.92, Math.PI * 0.62);
+      const strap = cyl(0.0455, 0.0485, 0.013, 16, 1, true, Math.PI * 0.92, Math.PI * 0.62);
       strap.rotateZ(Math.PI / 2);
       strapParts.push(place(strap, sx + 0.004, -0.030, CUFF_Z));
       const tail = new THREE.BoxGeometry(0.013, 0.030, 0.004);
@@ -713,7 +721,7 @@ export class PipBoyDevice {
       hardware.push(place(tongue, sx + 0.004, -0.078, CUFF_Z + 0.008, 0.3, 0, 0));
     }
     for (const sx of [-0.054, 0.0, 0.054]) {
-      const barrel = new THREE.CylinderGeometry(0.0042, 0.0042, 0.020, 8);
+      const barrel = cyl(0.0042, 0.0042, 0.020, 8);
       barrel.rotateZ(Math.PI / 2);
       hardware.push(place(barrel, sx, -0.012, CUFF_Z - 0.040));
     }
@@ -724,169 +732,28 @@ export class PipBoyDevice {
 
   // ---------------------------------------------------------------------- arm
 
+  /** Both arms arrive sculpted (see ArmSculpt.js) and wear the gun hands' skin. */
   _buildArm() {
-    // A continuous limb: sleeve, cuff, forearm, wrist, hand.
-    //
-    // Previously the sleeve stopped at x = -0.090 and the hand began at
-    // x = +0.090, leaving a 168mm span with NO GEOMETRY IN IT. The housing hid
-    // part of the hole and the world showed through the rest, which is exactly
-    // why the device read as floating over an arm instead of strapped to one.
-    //
-    // The sleeve was also 102-140mm across. A human forearm is 70-90mm; it is
-    // now 74-96mm and tapers visibly toward the wrist.
-    const suit = [];
-
-    const sleeve = new THREE.CylinderGeometry(0.041, 0.048, 0.26, 16, 1, true);
-    sleeve.rotateZ(Math.PI / 2);
-    suit.push(place(sleeve, -0.212, -0.026, CUFF_Z));
-
-    // Fabric folds bunching where the cuff clamps the sleeve.
-    for (let i = 0; i < 3; i++) {
-      const fold = new THREE.CylinderGeometry(0.0425 - i * 0.0012, 0.0425 - i * 0.0012, 0.006, 14, 1, true);
-      fold.rotateZ(Math.PI / 2);
-      suit.push(place(fold, -0.100 - i * 0.011, -0.026, CUFF_Z));
-    }
-
-    const cuffRing = new THREE.CylinderGeometry(0.0435, 0.0435, 0.014, 16);
-    cuffRing.rotateZ(Math.PI / 2);
-    suit.push(place(cuffRing, -0.086, -0.027, CUFF_Z));
-
-    const suitGeo = mergeGeometries(suit, false);
-    for (const g of suit) g.dispose();
-    const sleeveMesh = this._add(suitGeo, this.matSuit, this.mount);
-    sleeveMesh.material.side = THREE.DoubleSide;
-
-    // Bare forearm and wrist bridging the gap under the device, tapering into
-    // the heel of the hand. Merged with the hand so the whole limb is one call.
-    const flesh = [];
-    const wrist = new THREE.CylinderGeometry(0.030, 0.041, 0.166, 16, 1, true);
-    wrist.rotateZ(Math.PI / 2);
-    flesh.push(place(wrist, -0.002, -0.028, CUFF_Z));
-    // Cap the wrist at the hand end so it is not an open tube.
-    const wristCap = new THREE.SphereGeometry(0.030, 14, 8);
-    flesh.push(place(wristCap, 0.081, -0.028, CUFF_Z));
-
-    const hand = this._handGeometry(-1);
-    hand.translate(0.090, -0.030, CUFF_Z + 0.004);
-    flesh.push(hand);
-
-    const fleshGeo = mergeGeometries(flesh, false);
-    for (const g of flesh) g.dispose();
-    this.leftHand = this._add(fleshGeo, this.matSkin, this.mount);
-    this.leftHand.material.side = THREE.DoubleSide;
+    const skin = this._mats ? handMaterial(this._mats) : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 });
+    this.leftHand = this._add(this._arms.arm, skin, this.mount);
   }
 
   /**
-   * A blocky, believable hand. Not a rigged mesh — a palm, four tapering
-   * fingers with two joints each and a thumb, curled into a relaxed grip.
-   */
-  _handGeometry(side = 1) {
-    const parts = [];
-    parts.push(place(roundedBox(0.052, 0.062, 0.032, 0.012, 2), 0.014, 0.002, 0));
-
-    /**
-     * A phalanx hinged at its KNUCKLE rather than spun about its own centre.
-     *
-     * Rotating a segment about its midpoint swings the inner end away from the
-     * joint — that is what opened a visible slot between the palm and every
-     * finger and made the hand read as a paddle with four loose blocks stuck to
-     * it. Here the segment is built centred, pushed out by half its length so
-     * its inner face sits on the origin, and only then rotated; the joint stays
-     * put and the next segment starts exactly where this one ended.
-     *
-     * @returns {THREE.Vector3} the far end, i.e. the next knuckle.
-     */
-    const digit = (jointX, jointY, z, len, thick, angle, segs = 2) => {
-      const g = roundedBox(len, thick, thick * 0.96, thick * 0.42, segs);
-      // Overlap the previous joint slightly so the seam is inside the mesh.
-      g.translate(len * 0.5 - thick * 0.22, 0, 0);
-      const m = new THREE.Matrix4()
-        .makeRotationFromEuler(new THREE.Euler(0, 0, angle))
-        .setPosition(jointX, jointY, z);
-      g.applyMatrix4(m);
-      parts.push(g);
-      const reach = len - thick * 0.22;
-      return new THREE.Vector3(
-        jointX + Math.cos(angle) * reach,
-        jointY + Math.sin(angle) * reach,
-        z
-      );
-    };
-
-    for (let f = 0; f < 4; f++) {
-      const z = (f - 1.5) * 0.0155;
-      const len = 0.030 - Math.abs(f - 1.2) * 0.0035;
-      const curl = 0.55 + f * 0.06;
-      // Knuckle sits inside the palm's +x face (0.040), not clear of it.
-      const knuckle = digit(0.036, 0.008 - f * 0.001, z, len, 0.014, -curl * 0.35);
-      digit(knuckle.x, knuckle.y, z, len * 0.78, 0.0128, -curl * 1.25);
-    }
-
-    // Thumb, laid across the side of the hand — same hinged construction.
-    const tz = side * 0.020;
-    const tg = roundedBox(0.028, 0.016, 0.016, 0.007, 2);
-    tg.translate(0.010, 0, 0);
-    tg.applyMatrix4(new THREE.Matrix4()
-      .makeRotationFromEuler(new THREE.Euler(0, side * 0.5, -0.45))
-      .setPosition(0.026, -0.016, tz));
-    parts.push(tg);
-    const tg2 = roundedBox(0.022, 0.014, 0.014, 0.006, 2);
-    tg2.translate(0.008, 0, 0);
-    tg2.applyMatrix4(new THREE.Matrix4()
-      .makeRotationFromEuler(new THREE.Euler(0, side * 0.7, -0.78))
-      .setPosition(0.048, -0.028, side * 0.026));
-    parts.push(tg2);
-
-    const g = mergeGeometries(parts, false);
-    for (const p of parts) p.dispose();
-    return g;
-  }
-
-  /**
-   * The right hand — the one that actually operates the thing. It swings into
+   * The right hand, the one that actually operates the thing. It swings into
    * frame after the arm has come up, index finger extended toward the knob,
-   * and pokes when you press something. Fallout sells the raise with this.
+   * and pokes when you press something.
    */
   _buildOtherHand() {
+    const skin = this.leftHand.material;
     this.rightHand = new THREE.Group();
     this.root.add(this.rightHand);
     this.rightHandInner = new THREE.Group();
     this.rightHand.add(this.rightHandInner);
-
-    // Built as one mass rather than a scatter of finger boxes: at this size,
-    // separate segments read as debris floating beside the device, and only
-    // the silhouette of a hand actually registers.
-    const parts = [];
-    parts.push(place(roundedBox(0.058, 0.070, 0.046, 0.016, 2), 0, 0, 0));
-    // Curled fingers as a single knuckle block with shallow grooves.
-    parts.push(place(roundedBox(0.030, 0.052, 0.044, 0.013, 2), 0.036, -0.016, 0.001, 0, 0, -0.30));
-    parts.push(place(roundedBox(0.024, 0.030, 0.042, 0.010, 1), 0.050, -0.036, 0.001, 0, 0, -0.85));
-    for (let f = 0; f < 2; f++) {
-      const z = (f - 0.5) * 0.015;
-      parts.push(place(roundedBox(0.034, 0.048, 0.0022, 0.001, 1), 0.038, -0.018, z, 0, 0, -0.30));
-    }
-    // Index finger extended, reaching for the knob.
+    this._add(this._arms.hand, skin, this.rightHandInner);
     this.indexFinger = new THREE.Group();
     this.indexFinger.position.set(0.024, 0.028, 0.020);
     this.rightHandInner.add(this.indexFinger);
-    const idx = mergeGeometries([
-      place(roundedBox(0.030, 0.014, 0.014, 0.006, 1), 0.015, 0, 0),
-      place(roundedBox(0.024, 0.0125, 0.0125, 0.005, 1), 0.041, -0.002, 0, 0, 0, -0.25),
-    ], false);
-    this._add(idx, this.matSkin, this.indexFinger);
-    // Thumb.
-    parts.push(place(roundedBox(0.030, 0.018, 0.018, 0.008, 1), 0.026, 0.004, -0.026, 0, -0.5, 0.30));
-
-    const g = mergeGeometries(parts, false);
-    for (const p of parts) p.dispose();
-    this._add(g, this.matSkin, this.rightHandInner);
-
-    // Rolled cuff of the other sleeve.
-    const cuff = new THREE.CylinderGeometry(0.042, 0.048, 0.060, 12, 1, true);
-    cuff.rotateZ(Math.PI / 2);
-    place(cuff, -0.056, 0.002, 0);
-    const cm = this._add(cuff, this.matSuit, this.rightHandInner);
-    cm.material.side = THREE.DoubleSide;
+    this._add(this._arms.index, skin, this.indexFinger);
   }
 
   // ----------------------------------------------------------------- lighting
@@ -899,9 +766,9 @@ export class PipBoyDevice {
     // Both were pulled toward neutral: a strongly tinted key drags the housing
     // off its authored olive hue just as surely as a green flood did, only
     // toward orange instead. The warmth now lives in the world's sun, not here.
-    this.key = new THREE.DirectionalLight(0xfff2e2, 3.0);
+    this.key = new THREE.DirectionalLight(0xfff2e2, 1.15);
     this.key.position.set(-0.6, 1.0, 0.85);
-    this.fill = new THREE.HemisphereLight(0xb4c4d4, 0x6a6552, 1.5);
+    this.fill = new THREE.HemisphereLight(0xb4c4d4, 0x6a6552, 0.35);
     this.key.userData.pipboy = true;
     this.fill.userData.pipboy = true;
 

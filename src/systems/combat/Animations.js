@@ -105,9 +105,12 @@ export class ClipPlayer {
       }
     }
     if (this.time >= this.duration) {
-      const finished = this.clip;
+      // Take the callback first: `stop()` clears it, and notifying afterwards
+      // meant "end" was never delivered — so equipping a weapon never finished
+      // and the gun in your hands could not be fired.
+      const finished = this.clip, notify = this.onEvent;
       this.stop();
-      this.onEvent?.({ t: 1, phase: 'end', clip: finished.id });
+      notify?.({ t: 1, phase: 'end', clip: finished.id });
       return false;
     }
     return true;

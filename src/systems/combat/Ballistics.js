@@ -16,6 +16,8 @@ import { clamp, lerp } from '../../core/Noise.js';
 
 const ROBOT_HINTS = /robot|handy|sentry|protect|turret|eyebot|servo/i;
 
+const NOT_HITBOX = (h) => !h.object.userData.isHitbox;
+
 export class Ballistics {
   constructor(ctx) {
     this.ctx = ctx;
@@ -52,7 +54,7 @@ export class Ballistics {
     // --- skill: a novice's cone is over half again as wide as an expert's
     const skillKey = weapon.def.skill === 'energyWeapons' ? 'energyWeapons' : 'smallGuns';
     const skill = st.player.skills[skillKey] ?? 25;
-    spread *= lerp(1.55, 0.62, clamp(skill / 100, 0, 1));
+    spread *= lerp(1.25, 0.60, clamp(skill / 100, 0, 1));
 
     // --- SPECIAL: perception and agility steady the hold
     spread *= clamp(st.derived().steadiness, 0.35, 1.4);
@@ -66,7 +68,7 @@ export class Ballistics {
       if (player.isCrouching) spread *= 0.68 * (s.crouchSpread ?? 1);
       if (!player.isGrounded) spread *= 2.4;
       if (player.isSprinting) spread *= 2.6;
-      else spread *= 1 + clamp(speed / 5.2, 0, 1.35) * 0.85;
+      else spread *= 1 + clamp(speed / 5.2, 0, 1.35) * 0.65;
     }
 
     // --- aiming
@@ -77,7 +79,7 @@ export class Ballistics {
     spread *= lerp(2.4, 1.0, clamp(arms, 0, 1));
 
     // --- accumulated muzzle climb from sustained fire
-    spread += (state.climb ?? 0) * 0.55;
+    spread += (state.climb ?? 0) * 0.16;
 
     // --- a charged plasma bolt is tighter than a tapped one
     if (state.chargeMul) spread *= state.chargeMul;
@@ -138,7 +140,11 @@ export class Ballistics {
     res.isEntity = false; res.object = null; res.surface = 'concrete';
     res.distance = Infinity;
 
-    const worldHit = this.ctx.collision.raycast(origin, dir, far, null);
+    // Limb hitboxes are registered with the collision world too. Without this
+    // filter the *world* ray strikes them first, reports "concrete" at exactly
+    // the distance the limb pass is about to find, and every aimed shot at an
+    // enemy is discarded as a wall hit.
+    const worldHit = this.ctx.collision.raycast(origin, dir, far, NOT_HITBOX);
     if (worldHit) {
       res.distance = worldHit.distance;
       res.point.copy(worldHit.point);

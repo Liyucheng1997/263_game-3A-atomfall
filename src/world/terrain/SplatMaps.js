@@ -16,7 +16,7 @@ import { SURFACE_LAYERS, SURFACE_CONTRACT_ID, LANDMARKS } from './Layout.js';
 
 export const LAYER_COUNT = 8;
 
-export async function buildSplatMaps(hf, seed = 4242, yieldFn = null) {
+export async function buildSplatMaps(hf, seed = 4242, yieldFn = null, camp = null) {
   const n = HM_N;
   const w0 = new Uint8Array(n * n * 4);
   const w1 = new Uint8Array(n * n * 4);
@@ -129,6 +129,13 @@ export async function buildSplatMaps(hf, seed = 4242, yieldFn = null) {
       // ---- vitrified glass: the crater pan only.
       wt[7] = 3.4 * smoothstep(0.66, 0.93, rad);
 
+      // Twenty years of boots: the settlement stands on beaten dirt.
+      if (camp) {
+        const dc2 = Math.hypot(wx - camp.x, wz - camp.z) + (m3 - 0.5) * 16;
+        const worn = smoothstep(37, 24, dc2);
+        if (worn > 0) { wt[0] += 3.2 * worn; wt[3] += 0.45 * worn * m2; wt[6] *= 1 - 0.97 * worn; wt[2] *= 1 - worn; wt[1] *= 1 - worn; }
+      }
+
       // Roads and glass are hard surfaces: they suppress everything they cover.
       const hard = clamp(wt[5] * 0.32 + wt[7] * 0.34, 0, 1);
       for (let k = 0; k < LAYER_COUNT; k++) {
@@ -186,7 +193,7 @@ export async function buildSplatMaps(hf, seed = 4242, yieldFn = null) {
 
 /** Palette per layer: [base colour, variant colour, roughness, detail mix]. */
 export function defaultLayerPalette(THREEns = THREE) {
-  const C = (hex) => new THREEns.Color(hex).convertSRGBToLinear();
+  const C = (hex) => new THREEns.Color(hex);
   // Albedos are chosen in *linear* terms: dry desert dirt sits around 0.28,
   // bleached playa crust nearer 0.45, tar down at 0.05. Under a 17-degree sun
   // the cosine term already costs two thirds of the light, so the ground has

@@ -95,10 +95,10 @@ export function createSky(scene, { radius = 3400 } = {}) {
   if (existing) return null;
 
   const uniforms = {
-    uZenith: { value: new THREE.Color(0x4d6478).convertSRGBToLinear() },
-    uHorizon: { value: new THREE.Color(0xa9a294).convertSRGBToLinear() },
-    uHaze: { value: new THREE.Color(0xd6c4a2).convertSRGBToLinear() },
-    uSunColor: { value: new THREE.Color(0xffd8a0).convertSRGBToLinear() },
+    uZenith: { value: new THREE.Color(0x4d6478) },
+    uHorizon: { value: new THREE.Color(0xa9a294) },
+    uHaze: { value: new THREE.Color(0xd6c4a2) },
+    uSunColor: { value: new THREE.Color(0xffd8a0) },
     uSunDir: { value: new THREE.Vector3(-0.55, 0.24, 0.8).normalize() },
     uSunSize: { value: 1.0 },
     uCloud: { value: 0.42 },
@@ -133,9 +133,9 @@ export function createSky(scene, { radius = 3400 } = {}) {
       if (color) uniforms.uSunColor.value.copy(color);
     },
     setPalette({ zenith, horizon, haze }) {
-      if (zenith) uniforms.uZenith.value.set(zenith).convertSRGBToLinear();
-      if (horizon) uniforms.uHorizon.value.set(horizon).convertSRGBToLinear();
-      if (haze) uniforms.uHaze.value.set(haze).convertSRGBToLinear();
+      if (zenith) uniforms.uZenith.value.set(zenith);
+      if (horizon) uniforms.uHorizon.value.set(horizon);
+      if (haze) uniforms.uHaze.value.set(haze);
     },
     update(t, cameraPos) {
       uniforms.uTime.value = t;

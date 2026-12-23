@@ -288,7 +288,7 @@ export function buildHighway({ hf, materials, instancer, rnd, carKinds = [], til
       const jam = rnd() < 0.5 ? 0 : (rnd() - 0.5) * 0.8;
       instancer.place(kind,
         dp.x + Math.cos(dp.yaw) * lane,
-        dp.y + 0.36,
+        dp.y,
         dp.z - Math.sin(dp.yaw) * lane,
         dp.yaw + Math.PI / 2 + jam + (rnd() < 0.35 ? Math.PI : 0),
         1, { color: 0xffffff });
@@ -301,7 +301,7 @@ export function buildHighway({ hf, materials, instancer, rnd, carKinds = [], til
       for (let k = 0; k < 5; k++) {
         const kind = carKinds[(rnd() * carKinds.length) | 0];
         instancer.place(kind,
-          p.x + (rnd() - 0.5) * 30, gy + 0.4, p.z + (rnd() - 0.5) * 30,
+          p.x + (rnd() - 0.5) * 30, gy + 0.05, p.z + (rnd() - 0.5) * 30,
           rnd() * 6.28, 1, { pitch: (rnd() - 0.5) * 0.5, roll: (rnd() - 0.5) * 0.9 });
       }
     }

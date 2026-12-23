@@ -187,12 +187,15 @@ Builders:
 | `Highway.js` | `buildHighway` — deck, girders, jersey barriers, hammerhead piers, ragged break with rebar, fallen slab, jammed traffic |
 | `Vault.js` | `buildVault` — cog door, blast surround, tunnel, gantry |
 | `Landmarks.js` | `buildWaterTower`, `buildRadioMast`, `buildDriveIn`, `buildBillboard`, `buildPowerLine`, `buildFenceLine` |
-| `Vehicles.js` | `buildCarPrototype`, `buildCarFleet` (sedan / coupe / pickup / wagon × rust / burnt / stripped) |
+| `CarSculpt.js` | `sculptCarFleet()`: car wrecks sculpted as solids, three LODs |
+| `Settlement.js` | `buildSettlement()`, `createFire()`: the Kettle Spring camp around the spawn |
+| `ArchForge.js` | `archMaterial()`, `rockMaterial()`: GPU-composed building and rock surfaces |
+| `Sculpt.js`, `LodField.js`, `GrassField.js` | sculpted rocks and plants, instanced LOD fields, camera-following grass |
 | `Scatter.js` | rocks, outcrops, dead cottonwoods, scrub, tumbleweed, drums, crates, tyres, carts, mattresses, appliances, bones, rubble + `scatterWorld` |
 | `Vegetation.js` | grass tufts + `createWindMaterial` (vertex-shader sway) |
 
 Everything appearing more than a handful of times goes through
-`props/Instancer.js`, which stamps merged prototypes as `InstancedMesh` with
+`props/LodField.js`, which stamps merged prototypes as `InstancedMesh` with
 per-instance colour.
 
 `Scatter.js` exports `corridorSampler(points, rnd, spread)` — uniform sampling
@@ -267,7 +270,7 @@ The 180° column is the point: triangle counts now **halve** when the camera
 turns away, which they did not before. Everything that spans distance is
 spatially tiled so the frustum has something to reject —
 `MeshBuilder.build({ tileSize })` buckets merged district geometry by centroid,
-`Instancer.build({ cellSize })` buckets instances, and the collision proxies are
+`LodField.build()` buckets instances, and the collision proxies are
 tiled the same way. `DISTRICT_TILE = 420` and `cellSize = 620` are the knee of
 the curve: finer tiles cull better and cost more calls.
 

@@ -33,8 +33,8 @@ export const WEATHER_BASE = {
   // how this shipped for five rounds with a permanently cloudless sky.
   cirrusCover: 0.40,
   cirrusOpacity: 0.45,
-  stratusCover: 0.48,
-  stratusOpacity: 0.38,
+  stratusCover: 0.36,
+  stratusOpacity: 0.55,
   stratusDark: 0.44,
   cloudLit: [1.0, 0.96, 0.89],
   cloudShadow: [0.34, 0.32, 0.31],
@@ -44,12 +44,12 @@ export const WEATHER_BASE = {
   windDir: 25,
 
   // --- aerial perspective ------------------------------------------------
-  fogDensity: 0.0014,
+  fogDensity: 0.00062,
   fogHeight: 240,
   fogMax: 0.80,
   fogTint: [0.92, 0.97, 1.06],
-  desatPerMeter: 0.00042,
-  desatMax: 0.55,
+  desatPerMeter: 0.00022,
+  desatMax: 0.30,
 
   // --- volumetrics -------------------------------------------------------
   godray: 1.25,

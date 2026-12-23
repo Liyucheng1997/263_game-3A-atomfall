@@ -6,7 +6,8 @@ import { ScreenController } from './screen/ScreenController.js';
 import { LAYOUT } from './screen/Layout.js';
 import { BootSequence } from './screen/BootSequence.js';
 import { ItemPreview } from './screen/ItemPreview.js';
-import { PipBoyDevice, FACE } from './device/PipBoyDevice.js';
+import { PipBoyDevice, FACE, ARM_AXIS } from './device/PipBoyDevice.js';
+import { bakeArms } from './device/ArmSculpt.js';
 import { DEFAULT_ITEMS, STARTER_KIT, mergeWeaponDefs } from './data/ItemCatalog.js';
 import { DEFAULT_NOTES, DEFAULT_HOLOTAPES, FALLBACK_QUESTS } from './data/PipBoyContent.js';
 
@@ -109,9 +110,8 @@ export class PipBoyModule {
     // Nothing has stocked the player yet — a Armlink showing six empty tabs is
     // worse than a Armlink showing a plausible starting kit. Guarded so the
     // moment another module owns loadout, we defer to it entirely.
-    if (ctx.state.inventory.length === 0 && !ctx.state.hasFlag('pipboy:seeded')) {
-      for (const [id, n] of STARTER_KIT) ctx.state.addItem(id, n);
-      ctx.state.equip('weapon', ctx.state.inventory.find((i) => i.defId === 'pistol_10mm')?.id ?? null);
+    if (!ctx.state.hasFlag('pipboy:seeded')) {
+      for (const [id, n] of STARTER_KIT) if (!ctx.state.countItem(id)) ctx.state.addItem(id, n);
       ctx.state.equip('armor', ctx.state.inventory.find((i) => i.defId === 'leather_armor')?.id ?? null);
       ctx.state.setFlag('pipboy:seeded');
     }
@@ -138,7 +138,7 @@ export class PipBoyModule {
     await new Promise((r) => setTimeout(r, 0));
 
     // ---- device ----------------------------------------------------------
-    this.device = new PipBoyDevice(ctx, this.crt.material);
+    this.device = new PipBoyDevice(ctx, this.crt.material, await bakeArms(ARM_AXIS.y, ARM_AXIS.z));
     await new Promise((r) => setTimeout(r, 0));
     ctx.viewScene.add(this.device.root);
     ctx.viewScene.add(this.device.key, this.device.fill);
@@ -179,6 +179,7 @@ export class PipBoyModule {
       ctx.bus.on('player:levelUp', () => this.markDirty()),
       ctx.bus.on('player:limbCrippled', () => { this._burst = Math.min(1, this._burst + 0.5); this.markDirty(); }),
       ctx.bus.on('inventory:changed', () => { this._itemCache = null; this._weightCache = null; this.markDirty(); }),
+      ctx.bus.on('combat:weaponChanged', () => { this._itemCache = null; this._weightCache = null; this.markDirty(); }),
       ctx.bus.on('inventory:equipped', () => { this._itemCache = null; this.markDirty(); }),
       ctx.bus.on('world:discovered', () => { this.controller.screens.MAP._cacheKey = ''; this.markDirty(); }),
       ctx.bus.on('state:flag', () => this.markDirty()),
@@ -891,7 +892,14 @@ export class PipBoyModule {
   /** Joins GameState.inventory against the catalogue, cached per change. */
   _buildItems() {
     const rows = [];
+    // Guns live in the combat module; list what is really on the player's back.
+    const arms = this.ctx.get('combat')?.ownedWeapons?.();
+    for (const w of arms ?? []) {
+      const def = this.catalog[w.id];
+      if (def) rows.push({ item: { id: `weapon:${w.id}`, defId: w.id }, def, count: 1, condition: w.condition });
+    }
     for (const item of this.ctx.state.inventory) {
+      if (arms && this.catalog[item.defId]?.cat === 'weapons') continue;
       const def = this.catalog[item.defId] ?? {
         id: item.defId,
         name: String(item.defId).replace(/_/g, ' ').toUpperCase(),
@@ -924,6 +932,7 @@ export class PipBoyModule {
   }
 
   isEquipped(item) {
+    if (String(item.id).startsWith('weapon:')) return this.ctx.get('combat')?.equippedWeapon?.()?.id === item.defId;
     const eq = this.ctx.state.equipped;
     return eq.weapon === item.id || eq.armor === item.id || eq.headgear === item.id;
   }
@@ -941,6 +950,12 @@ export class PipBoyModule {
     const cat = row.def.cat;
 
     if (cat === 'weapons' || cat === 'apparel') {
+      if (String(row.item.id).startsWith('weapon:')) {
+        if (this.isEquipped(row.item)) return false;
+        this.ctx.bus.emit('pipboy:equipWeapon', { defId: row.def.id, itemId: row.item.id });
+        this.notify(`EQUIPPED ${row.def.name}`);
+        return true;
+      }
       const slot = cat === 'weapons' ? 'weapon' : (row.def.slot ?? 'armor');
       if (this.isEquipped(row.item)) {
         st.equip(slot, null);
@@ -1012,7 +1027,7 @@ const SCREEN_OFFSET = new THREE.Vector3(
  * the camera in just crops the top and bottom rails off, which is exactly the
  * regression this constant exists to prevent.
  */
-const RASTER_FRAME_FRACTION = 0.38;
+const RASTER_FRAME_FRACTION = 0.40;
 /** Screen centre as a fraction of the frame half-extents. Slightly left and
  *  low, so there is clear margin above and the arm exits at the bottom-left. */
 const ANCHOR_X_FRAC = -0.07;

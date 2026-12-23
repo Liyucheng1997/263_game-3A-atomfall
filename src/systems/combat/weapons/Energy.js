@@ -2,7 +2,7 @@ import { PartBuilder, bevelBox, taperBox, machinedCyl, lathe, tubeWall, knurled,
   finStack, hexBolt, rivet, rivetRow, screw, torusArc, helix, cable, sphere, dome,
   cone, plane, stockBlock } from '../GeoKit.js';
 import {
-  ironSights, triggerGroup, scopeAssembly, reflexSight, suppressor,
+  apertureSights, triggerGroup, scopeAssembly, reflexSight, suppressor,
   slingLoop, dataPlate, ventedShroud, toggleSwitch, dialGauge,
 } from './Common.js';
 
@@ -28,23 +28,29 @@ export function buildLaserRifle(mats) {
   for (const s of [-1, 1]) {
     b.add(bevelBox(0.0034, 0.0400, 0.1600, 0.0020), 'copper', { p: [s * 0.0246, 0.0360, -0.0800] });
     b.add(rivetRow(5, 0.0380, 0.0026), 'brass',
-      { p: [s * 0.0262, 0.0620, -0.0800], r: [0, Math.PI / 2, s > 0 ? Math.PI / 2 : -Math.PI / 2] });
+      { p: [s * 0.0262, 0.0620, -0.0800], r: [Math.PI / 2, 0, -s * Math.PI / 2] });
   }
   dataPlate(b, { p: [-0.0250, 0.0180, -0.0100], r: [0, -Math.PI / 2, 0], w: 0.062, h: 0.0170 });
 
   // ---- capacitor bank: the thing that hums -------------------------------
+  // Slung along the left flank: in plain sight from the hip, and clear of the
+  // sight line when the rifle comes up.
+  const CX = -0.0470, CY = 0.0460;
   b.add(lathe([
-    [0.0001, 0], [0.0260, 0], [0.0260, 0.0900], [0.0230, 0.0960], [0.0001, 0.0960],
-  ], 20), 'brass', { p: [0, 0.1050, -0.0300], r: [0, 0, Math.PI / 2] });
-  b.add(tubeWall(0.0268, 0.0300, 20, 0.0016), 'glowGreen@laserCap', { p: [0, 0.1050, -0.0300], r: [0, 0, Math.PI / 2] });
-  b.add(finStack(0.0262, 0.0330, 4, 0.0180, 0.0034, 12), 'copper', { p: [0, 0.1050, -0.0700], r: [0, 0, Math.PI / 2] });
-  // ceramic standoff insulators tying the can to the receiver
-  for (const z of [-0.0100, -0.0900]) {
-    b.add(lathe([[0.0090, 0], [0.0090, 0.0060], [0.0130, 0.0080], [0.0090, 0.0100], [0.0090, 0.0180]], 12),
-      'paintCream', { p: [0, 0.0780, z] });
+    [0.0001, 0], [0.0200, 0], [0.0230, 0.0040], [0.0230, 0.1000], [0.0200, 0.1060], [0.0001, 0.1060],
+  ], 28), 'brass', { p: [CX, CY, -0.0140], r: [-Math.PI / 2, 0, 0] });
+  b.add(tubeWall(0.0238, 0.0300, 28, 0.0016), 'glowGreen@laserCap', { p: [CX, CY, -0.0480], r: [Math.PI / 2, 0, 0] });
+  for (const z of [-0.0310, -0.0650]) {
+    b.add(tubeWall(0.0252, 0.0050, 28, 0.0030), 'copper', { p: [CX, CY, z], r: [Math.PI / 2, 0, 0] });
   }
-  dialGauge(b, { p: [0.0270, 0.1050, 0.0180], r: [0, 0.9, 0], radius: 0.0165, mat: 'brass' });
-  b.add(cable([[0.0000, 0.1050, 0.0210], [-0.0180, 0.0900, 0.0400], [-0.0230, 0.0400, 0.0300], [-0.0180, 0.0100, 0.0100]], 0.0042),
+  b.add(finStack(0.0232, 0.0275, 5, 0.0320, 0.0030, 24), 'copper', { p: [CX, CY, -0.0930], r: [Math.PI / 2, 0, 0] });
+  // ceramic standoff insulators tying the can to the receiver
+  for (const z of [-0.0220, -0.1140]) {
+    b.add(lathe([[0.0075, 0], [0.0075, 0.0030], [0.0105, 0.0050], [0.0075, 0.0070], [0.0075, 0.0140]], 16),
+      'paintCream', { p: [-0.0230, CY, z], r: [0, 0, Math.PI / 2] });
+  }
+  dialGauge(b, { p: [CX, CY, -0.0130], r: [0, 0, 0], radius: 0.0150, mat: 'brass' });
+  b.add(cable([[CX, 0.0290, -0.0260], [-0.0480, 0.0120, -0.0060], [-0.0360, 0.0020, 0.0080], [-0.0200, 0.0060, 0.0060]], 0.0036),
     'rubber');
 
   // ---- focusing chamber: coils around blown glass ------------------------
@@ -62,7 +68,7 @@ export function buildLaserRifle(mats) {
     b.add(lathe([[0.0192, -0.0035], [0.0248, -0.0028], [0.0248, 0.0028], [0.0192, 0.0035]], 16), 'bakelite',
       { p: [0, 0.0400, z + 0.0230], r: [Math.PI / 2, 0, 0] });
   }
-  b.add(cable([[0.0230, 0.0400, -0.1700], [0.0300, 0.0700, -0.1200], [0.0250, 0.1000, -0.0600]], 0.0032), 'rubber');
+  b.add(cable([[0.0190, 0.0520, -0.1960], [0.0300, 0.0600, -0.1500], [0.0240, 0.0560, -0.1100]], 0.0032), 'rubber');
 
   // ---- emitter -----------------------------------------------------------
   b.node('mod_bbl_std');
@@ -132,7 +138,7 @@ export function buildLaserRifle(mats) {
   b.add(knurled(0.0072, 0.0120, 16, 0.0011), 'copper', { p: [0.0370, 0.0560, 0.0050], r: [0, 0, Math.PI / 2] });
 
   // ---- sights & mods -----------------------------------------------------
-  ironSights(b, { rearZ: -0.0100, frontZ: -0.3300, y: 0.0870, mat: 'brass' });
+  apertureSights(b, { rearZ: 0.0300, frontZ: -0.3300, y: 0.1020, rearBase: 0.0790, frontBase: 0.0560, mat: 'brass', rearNode: 'mod_sgt_iron' });
   b.node('mod_sgt_reflex');
   reflexSight(b, { node: 'mod_sgt_reflex', y: 0.0830, z: -0.0400, mat: 'brass' });
   b.node('mod_sgt_scope');
@@ -184,49 +190,49 @@ export function buildPlasmaRifle(mats) {
   b.add(bevelBox(0.0560, 0.0160, 0.2200, 0.0035), 'brass', { p: [0, 0.0760, -0.0700] });
   for (const s of [-1, 1]) {
     b.add(rivetRow(6, 0.0350, 0.0028), 'brass',
-      { p: [s * 0.0282, 0.0100, -0.0700], r: [0, Math.PI / 2, s > 0 ? Math.PI / 2 : -Math.PI / 2] });
+      { p: [s * 0.0282, 0.0100, -0.0700], r: [Math.PI / 2, 0, -s * Math.PI / 2] });
     b.add(bevelBox(0.0040, 0.0300, 0.1400, 0.0020), 'parkerized', { p: [s * 0.0276, 0.0400, -0.0800] });
   }
   dataPlate(b, { p: [-0.0286, 0.0200, 0.0100], r: [0, -Math.PI / 2, 0], w: 0.060, h: 0.0180 });
 
   // ---- the tank: a bulb of green death behind leaded glass ---------------
-  // outer bulb, hand-blown, with a brass collar at each end
-  b.add(lathe([
-    [0.0140, 0], [0.0300, 0.0140], [0.0420, 0.0420], [0.0450, 0.0760], [0.0400, 0.1060],
-    [0.0260, 0.1240], [0.0140, 0.1300],
-  ], 18), 'glassClear', { p: [0, 0.1080, 0.0180], r: [0, 0, Math.PI / 2] });
+  // It rides on the left flank, where the shooter can watch it and still aim.
+  const TX = -0.0640, TY = 0.0520, TZ = 0.0200;
+  const bulb = (pts, k = 0.82) => pts.map(([r, h]) => [r * k, h]);
+  b.add(lathe(bulb([
+    [0.0140, 0], [0.0230, 0.0060], [0.0300, 0.0140], [0.0372, 0.0270], [0.0420, 0.0420], [0.0445, 0.0590], [0.0450, 0.0760],
+    [0.0435, 0.0920], [0.0400, 0.1060], [0.0340, 0.1165], [0.0260, 0.1240], [0.0140, 0.1300],
+  ]), 36), 'glassClear', { p: [TX, TY, TZ], r: [-Math.PI / 2, 0, 0] });
   // the plasma itself — a slightly smaller emissive body that reads through the glass
-  b.add(lathe([
-    [0.0090, 0.0060], [0.0250, 0.0180], [0.0360, 0.0440], [0.0388, 0.0760], [0.0342, 0.1030],
-    [0.0210, 0.1190], [0.0090, 0.1240],
-  ], 16), 'glowPlasma@plasmaTank', { p: [0, 0.1080, 0.0180], r: [0, 0, Math.PI / 2] });
-  for (const x of [-0.0180, 0.0620]) {
+  b.add(lathe(bulb([
+    [0.0060, 0.0070], [0.0170, 0.0110], [0.0250, 0.0180], [0.0318, 0.0300], [0.0360, 0.0440], [0.0382, 0.0600], [0.0388, 0.0760],
+    [0.0372, 0.0910], [0.0342, 0.1030], [0.0285, 0.1125], [0.0210, 0.1190], [0.0060, 0.1240],
+  ]), 32), 'glowPlasma@plasmaTank', { p: [TX, TY, TZ], r: [-Math.PI / 2, 0, 0] });
+  for (const dir of [1, -1]) {
+    const z = dir > 0 ? TZ - 0.0050 : TZ - 0.1250;
     b.add(lathe([
-      [0.0130, 0], [0.0210, 0], [0.0210, 0.0140], [0.0180, 0.0180], [0.0130, 0.0180],
-    ], 18), 'brass', { p: [x, 0.1080, 0.0180], r: [0, 0, x < 0 ? Math.PI / 2 : -Math.PI / 2] });
+      [0.0001, 0], [0.0200, 0], [0.0200, 0.0120], [0.0165, 0.0160], [0.0001, 0.0160],
+    ], 28), 'brass', { p: [TX, TY, z], r: [dir * Math.PI / 2, 0, 0] });
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      b.add(hexBolt(0.0032, 0.0038), 'wornSteel', {
-        p: [x + (x < 0 ? -0.006 : 0.006), 0.1080 + Math.sin(a) * 0.0165, 0.0180 + Math.cos(a) * 0.0165],
-        r: [0, 0, Math.PI / 2],
+      b.add(hexBolt(0.0026, 0.0030), 'wornSteel', {
+        p: [TX + Math.cos(a) * 0.0160, TY + Math.sin(a) * 0.0160, z + dir * 0.0125], r: [dir * Math.PI / 2, 0, 0],
       });
     }
   }
   // cage straps over the bulb — nobody trusts glass at 40,000 K
-  for (const a of [-0.75, 0.75]) {
-    b.add(torusArc(0.0455, 0.0026, Math.PI * 2, 5, 20), 'brass',
-      { p: [0.0220 + a * 0.0230, 0.1080, 0.0180], r: [0, Math.PI / 2, 0] });
+  for (const [z, r] of [[TZ - 0.0400, 0.0352], [TZ - 0.0760, 0.0382], [TZ - 0.1060, 0.0342]]) {
+    b.add(torusArc(r, 0.0021, Math.PI * 2, 6, 36), 'brass', { p: [TX, TY, z] });
   }
-  b.add(bevelBox(0.1000, 0.0090, 0.0140, 0.0025), 'brass', { p: [0.0220, 0.1520, 0.0180] });
-  dialGauge(b, { p: [0.0220, 0.1600, 0.0180], r: [-0.35, 0, 0], radius: 0.0175, mat: 'brass' });
+  // a cradle arm at each end carries the weight back to the receiver
+  for (const z of [TZ - 0.0060, TZ - 0.1240]) {
+    b.add(bevelBox(0.0420, 0.0120, 0.0100, 0.0022), 'castIron', { p: [-0.0420, TY - 0.0120, z] });
+  }
+  dialGauge(b, { p: [TX, TY, TZ + 0.0120], r: [0, 0, 0], radius: 0.0140, mat: 'brass' });
 
   // pressure hoses from the tank down into the breech
-  b.add(cable([[-0.0250, 0.1080, 0.0180], [-0.0330, 0.0900, -0.0300], [-0.0300, 0.0500, -0.0900], [-0.0180, 0.0400, -0.1400]], 0.0058), 'rubber');
-  b.add(cable([[0.0690, 0.1080, 0.0180], [0.0330, 0.0900, 0.0400], [0.0180, 0.0600, 0.0300]], 0.0050), 'rubber');
-  for (let i = 0; i < 4; i++) {
-    b.add(torusArc(0.0068, 0.0016, Math.PI * 2, 5, 12), 'brass',
-      { p: [-0.0300, 0.0880 - i * 0.0180, -0.0350 - i * 0.0280], r: [1.2, 0, 0] });
-  }
+  b.add(cable([[TX, TY, -0.1180], [-0.0620, 0.0500, -0.1500], [-0.0420, 0.0420, -0.1820], [-0.0200, 0.0360, -0.2020]], 0.0052), 'rubber');
+  b.add(cable([[TX, TY - 0.0140, 0.0240], [-0.0620, 0.0180, 0.0380], [-0.0440, 0.0060, 0.0380], [-0.0240, 0.0100, 0.0260]], 0.0044), 'rubber');
 
   // ---- vented barrel -----------------------------------------------------
   b.add(tubeWall(0.0250, 0.2200, 20, 0.0028), 'castIron', { p: [0, 0.0330, -0.2500], r: [Math.PI / 2, 0, 0] });
@@ -306,7 +312,7 @@ export function buildPlasmaRifle(mats) {
   slingLoop(b, { p: [-0.0300, 0.0300, 0.0900], r: [0, 0, Math.PI / 2], size: 0.0080 });
 
   // ---- sights & mods -----------------------------------------------------
-  ironSights(b, { rearZ: 0.0100, frontZ: -0.3700, y: 0.0920, mat: 'brass', notchW: 0.0070 });
+  apertureSights(b, { rearZ: 0.0300, frontZ: -0.3900, y: 0.1070, rearBase: 0.0820, frontBase: 0.0560, mat: 'brass', rearNode: 'mod_sgt_iron' });
   b.node('mod_sgt_reflex');
   reflexSight(b, { node: 'mod_sgt_reflex', y: 0.0880, z: -0.0500, mat: 'brass' });
 

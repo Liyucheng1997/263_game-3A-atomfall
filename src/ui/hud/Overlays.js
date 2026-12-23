@@ -30,6 +30,8 @@ export class Overlays {
     this._buildDeath(root);
     this._buildLevelUp(root);
     this._buildSettings(root);
+    this._buildPause(root);
+    this._loadPrefs();
   }
 
   // ------------------------------------------------------------------ death
@@ -223,11 +225,31 @@ export class Overlays {
     this.qualityBtns = {};
     const qrow = el('div', 'atf-opt', panel);
     el('div', 'lbl', qrow, 'RENDER QUALITY');
-    for (const lv of ['low', 'medium', 'high']) {
+    for (const lv of ['low', 'medium', 'high', 'ultra']) {
       const b = el('button', 'atf-btn', qrow, lv);
       b.addEventListener('click', () => this.setQuality(lv));
       this.qualityBtns[lv] = b;
     }
+
+    // --- the ones that decide whether a shooter feels right in the hand
+    this.sliders = {};
+    const slider = (key, label, min, max, step, fmt) => {
+      const row = el('div', 'atf-opt', panel);
+      el('div', 'lbl', row, label);
+      const s = el('input', 'atf-range', row);
+      Object.assign(s, { type: 'range', min, max, step });
+      const v = el('span', 'val', row, '');
+      s.addEventListener('input', () => { this.prefs[key] = Number(s.value); this._applyPrefs(); });
+      this.sliders[key] = { s, v, fmt };
+    };
+    slider('sens', 'MOUSE SENSITIVITY', 0.2, 3, 0.05, (x) => x.toFixed(2));
+    slider('fov', 'FIELD OF VIEW', 60, 105, 1, (x) => `${x}°`);
+    slider('bob', 'HEAD BOB', 0, 1.5, 0.05, (x) => `${Math.round(x * 100)}%`);
+    slider('volume', 'MASTER VOLUME', 0, 1, 0.05, (x) => `${Math.round(x * 100)}%`);
+    const irow = el('div', 'atf-opt', panel);
+    el('div', 'lbl', irow, 'INVERT LOOK');
+    this.invBtn = el('button', 'atf-btn', irow, 'OFF');
+    this.invBtn.addEventListener('click', () => { this.prefs.invert = !this.prefs.invert; this._applyPrefs(); });
 
     const srow = el('div', 'atf-opt', panel);
     el('div', 'lbl', srow, 'HUD SCANLINES');
@@ -250,11 +272,73 @@ export class Overlays {
     this.visBtn.addEventListener('click', () => this.hud.setVisible(!this.hud.wanted));
 
     el('div', 'atf-rule', panel);
-    el('div', 'foot', panel, 'O CLOSE  ·  P TOGGLE PERFORMANCE READOUT  ·  1 2 3 QUALITY');
+    el('div', 'foot', panel, 'O BACK  ·  P PERFORMANCE READOUT  ·  1 2 3 QUALITY');
     this.settingsOn = false;
   }
 
+  // ----------------------------------------------------------------- pause
+
+  /**
+   * Losing the pointer pauses. Esc used to hand the mouse back and leave the
+   * raiders shooting; now the world holds still until you click back in.
+   */
+  _buildPause(root) {
+    this.pause = el('div', 'atf-full atf-pause interactive', root);
+    const card = el('div', 'atf-panel', this.pause);
+    el('h2', null, card, 'PAUSED');
+    el('div', 'atf-rule', card);
+    const keys = el('div', 'atf-keys', card);
+    for (const [k, t] of [['W A S D', 'MOVE'], ['SHIFT', 'SPRINT'], ['C', 'CROUCH / SLIDE'], ['SPACE', 'JUMP / CLIMB'], ['MOUSE 1 · 2', 'FIRE · AIM'], ['R', 'RELOAD'], ['Q', 'V.A.T.S.'], ['E', 'USE / SEARCH'], ['Z', 'STIMPAK'], ['F', 'TORCH'], ['V', 'BASH'], ['1 – 9', 'WEAPONS'], ['TAB', 'ARMLINK'], ['O', 'SETTINGS']]) { el('b', null, keys, k); el('span', null, keys, t); }
+    el('div', 'atf-rule', card);
+    const row = el('div', 'atf-opt mid', card);
+    const go = el('button', 'atf-btn on', row, 'RESUME'), set = el('button', 'atf-btn', row, 'SETTINGS'), fresh = el('button', 'atf-btn', row, 'NEW GAME');
+    go.addEventListener('click', () => this.ctx.input.requestLock());
+    set.addEventListener('click', () => this.toggleSettings(true));
+    fresh.addEventListener('click', () => {
+      if (fresh.textContent !== 'ERASE SAVE?') { fresh.textContent = 'ERASE SAVE?'; return; }
+      this.ctx.get('survival')?.clearSave(); location.search = '?new';
+    });
+    this.freshBtn = fresh;
+    this.ctx.bus.on('input:pointerLock', ({ locked }) => {
+      if (locked) { this.setPaused(false); this.toggleSettings(false); return; }
+      const busy = this.deathOn || this.lvlOn || this.ctx.get('dialogue')?.isOpen?.() || this.ctx.get('pipboy')?.isOpen?.();
+      if (!busy) this.setPaused(true);
+    });
+  }
+
+  setPaused(v) {
+    if (this.ctx.paused === v) return;
+    this.ctx.paused = v;
+    this.freshBtn.textContent = 'NEW GAME';
+    this.pause.classList.toggle('on', v);
+    this.hud.setModal(v);
+    this.ctx.bus.emit('game:paused', { paused: v });
+    if (v) this.ctx.get('survival')?.save?.();
+  }
+
+  // ----------------------------------------------------------- preferences
+
+  _loadPrefs() {
+    this.prefs = { sens: 1, fov: 78, bob: 0.55, volume: 0.8, invert: false, quality: null };
+    try { Object.assign(this.prefs, JSON.parse(localStorage.getItem('atomfall.prefs') ?? '{}')); } catch { /* defaults */ }
+    this._applyPrefs(false);
+    if (this.prefs.quality) this.setQuality(this.prefs.quality);
+  }
+
+  _applyPrefs(store = true) {
+    const p = this.prefs, i = this.ctx.input;
+    i.sensitivity = 0.0020 * p.sens;
+    i.invertY = p.invert;
+    for (const [k, { s, v, fmt }] of Object.entries(this.sliders)) { s.value = p[k]; v.textContent = fmt(p[k]); }
+    this.invBtn.textContent = p.invert ? 'ON' : 'OFF';
+    this.invBtn.classList.toggle('on', p.invert);
+    this.ctx.bus.emit('settings:changed', p);
+    if (store) try { localStorage.setItem('atomfall.prefs', JSON.stringify(p)); } catch { /* private mode */ }
+  }
+
   setQuality(level) {
+    this.prefs.quality = level;
+    this._applyPrefs();
     try { this.ctx.setQuality(level); } catch (err) { console.warn('[hud] setQuality failed', err); }
     this.syncSettings();
   }
@@ -264,7 +348,8 @@ export class Overlays {
     if (next === this.settingsOn) return;
     this.settingsOn = next;
     this.settings.classList.toggle('on', next);
-    this.hud.setModal(next);
+    this.pause.classList.toggle('on', !next && !!this.ctx.paused); // one panel at a time
+    this.hud.setModal(next || this.ctx.paused);
     if (next) {
       this.syncSettings();
       this.ctx.input.exitLock?.();

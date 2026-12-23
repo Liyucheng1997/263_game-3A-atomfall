@@ -2,7 +2,7 @@ import { PartBuilder, bevelBox, taperBox, machinedCyl, lathe, tubeWall, knurled,
   finStack, hexBolt, rivet, rivetRow, screw, torusArc, helix, cable, sphere, dome,
   cone, plane, stockBlock } from '../GeoKit.js';
 import {
-  ironSights, triggerGroup, scopeAssembly, reflexSight, suppressor, bipod,
+  ironSights, apertureSights, triggerGroup, scopeAssembly, reflexSight, suppressor, bipod,
   slingLoop, dataPlate, ventedShroud, ventilatedRib, ammoBelt, toggleSwitch, dialGauge, DEG,
 } from './Common.js';
 
@@ -20,7 +20,7 @@ import {
 export function buildPistol10mm(mats) {
   const b = new PartBuilder(mats, { uvScale: 26 });
   const TILT = -0.28;             // grip rake
-  const GY = 0.0645;              // sight line height
+  const GY = 0.0674;              // sight line height, clear of the slide ridges
 
   // ---- frame -------------------------------------------------------------
   b.node('root');
@@ -80,9 +80,10 @@ export function buildPistol10mm(mats) {
   ironSights(b, { rearZ: 0.0300, frontZ: -0.1330, y: GY, mat: 'blued' });
 
   // ---- hammer / controls -------------------------------------------------
-  b.node('hammer', { pivot: [0, 0.0470, 0.0330] });
-  b.add(bevelBox(0.0050, 0.0210, 0.0092, 0.0012), 'wornSteel', { p: [0, 0.0552, 0.0348], r: [-0.24, 0, 0] });
-  b.add(torusArc(0.0044, 0.0016, Math.PI * 2, 6, 12), 'wornSteel', { p: [0, 0.0642, 0.0372], r: [0, Math.PI / 2, 0] });
+  // Cocked, the spur sits below the slide top so it never covers the notch.
+  b.node('hammer', { pivot: [0, 0.0330, 0.0350] });
+  b.add(bevelBox(0.0050, 0.0170, 0.0080, 0.0012), 'wornSteel', { p: [0, 0.0400, 0.0385], r: [0.42, 0, 0] });
+  b.add(torusArc(0.0040, 0.0016, Math.PI * 2, 8, 18), 'wornSteel', { p: [0, 0.0482, 0.0430], r: [0, Math.PI / 2, 0] });
 
   b.use('root');
   triggerGroup(b, { z: -0.0130, y: -0.0075, guardR: 0.0210, mat: 'blued' });
@@ -186,7 +187,7 @@ export function buildCombatShotgun(mats) {
   for (const s of [-1, 1]) {
     b.add(bevelBox(0.0040, 0.0300, 0.1000, 0.0022), 'blued', { p: [s * 0.0215, 0.0250, -0.0800] });
     b.add(rivetRow(4, 0.0480, 0.0022), 'wornSteel',
-      { p: [s * 0.0232, 0.0450, -0.0800], r: [0, Math.PI / 2, s > 0 ? Math.PI / 2 : -Math.PI / 2] });
+      { p: [s * 0.0232, 0.0450, -0.0800], r: [Math.PI / 2, 0, -s * Math.PI / 2] });
   }
   // top strap where the rib bolts on
   b.add(bevelBox(0.0300, 0.0090, 0.2200, 0.0020), 'blued', { p: [0, 0.0590, -0.0700] });
@@ -453,9 +454,9 @@ export function buildAssaultRifle(mats) {
   for (const s of [-1, 1]) {
     b.add(bevelBox(0.0032, 0.0480, 0.2500, 0.0018), 'parkerized', { p: [s * 0.0222, 0.0340, -0.0600] });
     b.add(rivetRow(6, 0.0400, 0.0026), 'wornSteel',
-      { p: [s * 0.0240, 0.0140, -0.0600], r: [0, Math.PI / 2, s > 0 ? Math.PI / 2 : -Math.PI / 2] });
+      { p: [s * 0.0240, 0.0140, -0.0600], r: [Math.PI / 2, 0, -s * Math.PI / 2] });
     b.add(rivetRow(6, 0.0400, 0.0026), 'wornSteel',
-      { p: [s * 0.0240, 0.0560, -0.0600], r: [0, Math.PI / 2, s > 0 ? Math.PI / 2 : -Math.PI / 2] });
+      { p: [s * 0.0240, 0.0560, -0.0600], r: [Math.PI / 2, 0, -s * Math.PI / 2] });
   }
   dataPlate(b, { p: [-0.0228, 0.0400, 0.0000], r: [0, -Math.PI / 2, 0], w: 0.070, h: 0.0180 });
   // top cover with a longitudinal stiffening rib
@@ -486,15 +487,13 @@ export function buildAssaultRifle(mats) {
   }
   b.empty('muzzle_bbl_std', [0, 0.0480, -0.5000]);
 
-  // ---- carry handle + rear sight ----------------------------------------
-  b.add(bevelBox(0.0180, 0.0100, 0.0900, 0.0022), 'parkerized', { p: [0, 0.0960, -0.0850] });
-  for (const z of [-0.0450, -0.1250]) {
-    b.add(bevelBox(0.0180, 0.0260, 0.0140, 0.0022), 'parkerized', { p: [0, 0.0840, z] });
+  // ---- folded carry handle + raised aperture sights ----------------------
+  // The handle folds flat so nothing stands between the peep and the post.
+  b.add(bevelBox(0.0150, 0.0070, 0.0900, 0.0022), 'parkerized', { p: [0, 0.0880, -0.0950] });
+  for (const z of [-0.0550, -0.1350]) {
+    b.add(bevelBox(0.0170, 0.0140, 0.0120, 0.0022), 'parkerized', { p: [0, 0.0830, z] });
   }
-  b.add(torusArc(0.0170, 0.0035, Math.PI, 6, 14), 'parkerized', { p: [0, 0.1010, -0.0850], r: [0, Math.PI / 2, 0] });
-  ironSights(b, { rearZ: -0.0350, frontZ: -0.4340, y: GY + 0.0060, mat: 'parkerized' });
-  // front sight tower on the jacket cap
-  b.add(taperBox(0.0180, 0.0260, 0.0200, 0.72, 0.0020), 'parkerized', { p: [0, 0.0740, -0.4340] });
+  apertureSights(b, { rearZ: 0.0200, frontZ: -0.4340, y: GY + 0.0300, rearBase: 0.0740, frontBase: 0.0660, mat: 'parkerized', rearNode: 'mod_sgt_iron' });
 
   // ---- drum magazine -----------------------------------------------------
   b.node('magazine', { pivot: [0, -0.0100, -0.0700] });
@@ -578,7 +577,7 @@ export function buildAssaultRifle(mats) {
   b.node('mod_bbl_suppressor');
   suppressor(b, { node: 'mod_bbl_suppressor', z: -0.4300, y: 0.0480, r: 0.0230, length: 0.1700 });
   b.node('mod_sgt_reflex');
-  reflexSight(b, { node: 'mod_sgt_reflex', y: 0.1020, z: -0.0700 });
+  reflexSight(b, { node: 'mod_sgt_reflex', y: 0.0990, z: -0.0700 });
   b.node('mod_sgt_scope');
   scopeAssembly(b, { node: 'mod_sgt_scope', y: 0.1300, zCentre: -0.0800, length: 0.2200, r: 0.0155, bellR: 0.0225 });
 
@@ -592,7 +591,7 @@ export function buildAssaultRifle(mats) {
   const rig = b.build();
   rig.meta = {
     ejectDir: [0.88, 0.42, 0.16], ejectSpin: 24,
-    adsEyeZ: -0.150, boltTravel: 0.030,
+    adsEyeZ: -0.170, boltTravel: 0.030,
     handedness: 'right', twoHanded: true,
   };
   return rig;
@@ -609,9 +608,9 @@ export function buildMinigun(mats) {
   b.add(bevelBox(0.1340, 0.0300, 0.2000, 0.0050), 'parkerized', { p: [0, 0.0980, -0.0600] });
   for (const s of [-1, 1]) {
     b.add(rivetRow(7, 0.0330, 0.0034), 'wornSteel',
-      { p: [s * 0.0660, 0.0800, -0.0600], r: [0, Math.PI / 2, s > 0 ? Math.PI / 2 : -Math.PI / 2] });
+      { p: [s * 0.0660, 0.0800, -0.0600], r: [Math.PI / 2, 0, -s * Math.PI / 2] });
     b.add(rivetRow(7, 0.0330, 0.0034), 'wornSteel',
-      { p: [s * 0.0660, -0.0350, -0.0600], r: [0, Math.PI / 2, s > 0 ? Math.PI / 2 : -Math.PI / 2] });
+      { p: [s * 0.0660, -0.0350, -0.0600], r: [Math.PI / 2, 0, -s * Math.PI / 2] });
     b.add(bevelBox(0.0060, 0.0900, 0.0300, 0.0026), 'parkerized', { p: [s * 0.0650, 0.0250, 0.0500] });
   }
   dataPlate(b, { p: [-0.0668, 0.0250, -0.0300], r: [0, -Math.PI / 2, 0], w: 0.090, h: 0.0300 });

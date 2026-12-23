@@ -1,135 +1,19 @@
 import * as THREE from 'three';
 import { MeshBuilder, box, cyl, cone, sphere, torus, lump, place } from './GeoKit.js';
 import { PROP_PALETTE } from './Materials.js';
+import { rockLevels, outcropLevels, treeLevels, sageLevels, tumbleweedLevels } from './Sculpt.js';
 import { LANDMARKS, RIVER, ROADS } from '../terrain/Layout.js';
 import { clamp, lerp, smoothstep } from '../../core/Noise.js';
 
 /**
  * Instanced world dressing.
  *
- * Every prototype here is built once and stamped by `Instancer`, so the world
+ * Every prototype here is built once and stamped by `LodField`, so the world
  * can carry ten thousand objects for about twenty draw calls. Placement is
  * driven by the same derived terrain data the splat maps use — boulders sit on
  * talus, dead cottonwoods follow the old water line, debris clusters where
  * people were — so the scatter reads as consequence rather than confetti.
  */
-
-/* --------------------------------------------------------- rock prototypes */
-
-function rock(rnd, r, detail = 1, squash = 0.62) {
-  const B = new MeshBuilder('rock', rnd);
-  const g = lump(r, detail, rnd, squash, 0.44);
-  B.add('concrete', g, 0x9b9384, { rnd, grime: 0.3, span: r * 1.6, jitter: 0.16 });
-  // A couple of shed slabs at the base so it sits in the ground, not on it.
-  const n = 1 + ((rnd() * 3) | 0);
-  for (let i = 0; i < n; i++) {
-    const s = lump(r * (0.22 + rnd() * 0.3), 0, rnd, 0.4, 0.5);
-    place(s, (rnd() - 0.5) * r * 2.2, r * 0.1, (rnd() - 0.5) * r * 2.2, rnd(), rnd() * 3.14, rnd());
-    B.add('concrete', s, 0x938b7c, { rnd, grime: 0.4, span: r });
-  }
-  return B.mergeToGeometries();
-}
-
-/** A stratified outcrop — flat slabs stacked with an overhang. Reads as rock. */
-function outcrop(rnd, scale = 1) {
-  const B = new MeshBuilder('outcrop', rnd);
-  const layers = 4 + ((rnd() * 3) | 0);
-  let y = 0;
-  for (let i = 0; i < layers; i++) {
-    const t = i / layers;
-    const w = scale * (3.2 - t * 1.5) * (0.8 + rnd() * 0.4);
-    const d = scale * (2.6 - t * 1.1) * (0.8 + rnd() * 0.4);
-    const h = scale * (0.35 + rnd() * 0.55);
-    const g = box(w, h, d);
-    place(g, (rnd() - 0.5) * scale * 0.7, y + h * 0.5, (rnd() - 0.5) * scale * 0.7,
-      (rnd() - 0.5) * 0.09, rnd() * 3.14, (rnd() - 0.5) * 0.09);
-    B.add('concrete', g, 0x9a9081, { rnd, grime: 0.35, span: 2, jitter: 0.18 });
-    y += h * (0.82 + rnd() * 0.2);
-  }
-  // Talus at the foot.
-  for (let i = 0; i < 6; i++) {
-    const s = lump(scale * (0.14 + rnd() * 0.24), 0, rnd, 0.5, 0.5);
-    const a = rnd() * 6.28, r = scale * (1.6 + rnd() * 1.6);
-    place(s, Math.cos(a) * r, scale * 0.1, Math.sin(a) * r, rnd(), rnd() * 3.14, rnd());
-    B.add('concrete', s, 0x8f8677, { rnd, grime: 0.45, span: 1 });
-  }
-  return B.mergeToGeometries();
-}
-
-/* --------------------------------------------------------- dead vegetation */
-
-/** A dead cottonwood: tapered trunk with a recursive branch fan. */
-function deadTree(rnd, height = 7, gnarl = 1) {
-  const B = new MeshBuilder('tree', rnd);
-  const color = 0x6b6152;
-  const branch = (x, y, z, dir, len, r, depth) => {
-    const ex = x + dir.x * len, ey = y + dir.y * len, ez = z + dir.z * len;
-    // Cylinders point along +Y; rotate each limb onto its direction vector.
-    const q = new THREE.Quaternion().setFromUnitVectors(
-      new THREE.Vector3(0, 1, 0), new THREE.Vector3(dir.x, dir.y, dir.z).normalize()
-    );
-    const m = new THREE.Matrix4().compose(
-      new THREE.Vector3((x + ex) * 0.5, (y + ey) * 0.5, (z + ez) * 0.5), q, new THREE.Vector3(1, 1, 1)
-    );
-    const g2 = cyl(r * 0.6, r, len, depth > 1 ? 5 : 3);
-    g2.applyMatrix4(m);
-    B.add('wood', g2, color, { rnd, grime: 0.42, span: height * 0.4, jitter: 0.14 });
-    if (depth <= 0 || len < 0.4) return;
-    const kids = depth > 1 ? 3 : 2;
-    for (let i = 0; i < kids; i++) {
-      const a = rnd() * 6.28;
-      const spread = (0.42 + rnd() * 0.5) * gnarl;
-      const nd = {
-        x: dir.x + Math.cos(a) * spread,
-        y: dir.y * (0.72 + rnd() * 0.25),
-        z: dir.z + Math.sin(a) * spread,
-      };
-      const l = Math.hypot(nd.x, nd.y, nd.z);
-      nd.x /= l; nd.y /= l; nd.z /= l;
-      branch(ex, ey, ez, nd, len * (0.58 + rnd() * 0.18), r * 0.62, depth - 1);
-    }
-  };
-  // Depth 2 gives 1 + 3 + 6 limbs — enough to read as a skeletal cottonwood in
-  // silhouette, an order of magnitude cheaper than a depth-3 fan.
-  branch(0, 0, 0, { x: (rnd() - 0.5) * 0.12, y: 1, z: (rnd() - 0.5) * 0.12 },
-    height * 0.42, height * 0.048, 2);
-  return B.mergeToGeometries();
-}
-
-/** A dead sage clump — a bundle of twiggy stems, no leaves left. */
-function scrubBush(rnd, r = 0.9) {
-  const B = new MeshBuilder('scrub', rnd);
-  const stems = 6 + ((rnd() * 4) | 0);
-  for (let i = 0; i < stems; i++) {
-    const a = rnd() * 6.28;
-    const lean = 0.35 + rnd() * 0.6;
-    const h = r * (0.9 + rnd() * 0.9);
-    const g = box(0.026, h, 0.026);
-    place(g, Math.cos(a) * r * 0.18, h * 0.5, Math.sin(a) * r * 0.18,
-      Math.sin(a) * lean, a, -Math.cos(a) * lean);
-    B.add('wood', g, 0x6a6350, { rnd, grime: 0.35, span: r, jitter: 0.2 });
-    if (rnd() < 0.35) {
-      const h2 = h * 0.55;
-      const g2 = box(0.02, h2, 0.02);
-      place(g2, Math.cos(a) * r * 0.5, h * 0.6, Math.sin(a) * r * 0.5,
-        Math.sin(a) * lean * 1.6, a + 0.6, -Math.cos(a) * lean * 1.6);
-      B.add('wood', g2, 0x6f6754, { rnd, grime: 0.3, span: r });
-    }
-  }
-  return B.mergeToGeometries();
-}
-
-/** Tumbleweed: a hollow tangle. */
-function tumbleweed(rnd, r = 0.55) {
-  const B = new MeshBuilder('tumbleweed', rnd);
-  for (let i = 0; i < 14; i++) {
-    const a = rnd() * 6.28, b = Math.acos(rnd() * 2 - 1);
-    const g = box(0.022, r * (1.2 + rnd() * 0.5), 0.022);
-    place(g, 0, r * 0.55, 0, b, a, rnd() * 3.14);
-    B.add('wood', g, 0x7d7457, { rnd, grime: 0.15, span: r, jitter: 0.2 });
-  }
-  return B.mergeToGeometries();
-}
 
 /* ---------------------------------------------------------------- clutter */
 
@@ -278,38 +162,37 @@ export const SCATTER_KINDS = [
 ];
 
 export function defineScatterPrototypes(instancer, rnd) {
-  // Icosahedron detail is spent where it shows: a 0.5 m stone gets 20 faces,
-  // a 4.6 m boulder that dominates a hillside gets 320.
-  instancer.define('rock_s', rock(rnd, 0.5, 0, 0.6));
-  instancer.define('rock_m', rock(rnd, 1.25, 1, 0.66));
-  instancer.define('rock_l', rock(rnd, 2.6, 1, 0.7));
-  instancer.define('boulder', rock(rnd, 4.6, 2, 0.78));
-  instancer.define('outcrop', outcrop(rnd, 1.6));
-  instancer.define('tree_a', deadTree(rnd, 8.2, 1.0));
-  instancer.define('tree_b', deadTree(rnd, 5.6, 1.35));
-  instancer.define('tree_c', deadTree(rnd, 10.5, 0.8));
-  instancer.define('scrub_a', scrubBush(rnd, 0.95));
-  instancer.define('scrub_b', scrubBush(rnd, 0.55));
-  instancer.define('tumbleweed', tumbleweed(rnd, 0.6));
-  instancer.define('drum', oilDrum(rnd));
-  instancer.define('crate', crate(rnd));
-  instancer.define('tyre', tyre(rnd));
-  instancer.define('cart', shoppingCart(rnd));
-  instancer.define('mattress', mattress(rnd));
-  instancer.define('fridge', appliance(rnd, 'fridge'));
-  instancer.define('stove', appliance(rnd, 'stove'));
-  instancer.define('bones', bones(rnd));
-  instancer.define('rubble', rubblePile(rnd, 1.1));
+  instancer.define('rock_s', rockLevels(rnd, 0.42, { near: 7, mid: 3, far: 1, d0: 20, d1: 60, d2: 260, rubble: 4, squash: 0.6 }));
+  instancer.define('rock_m', rockLevels(rnd, 1.05, { near: 11, mid: 5, far: 1, d0: 28, d1: 100, d2: 700, squash: 0.68 }));
+  instancer.define('rock_l', rockLevels(rnd, 2.2, { near: 17, mid: 7, far: 2, d0: 38, d1: 140, squash: 0.74 }));
+  instancer.define('boulder', rockLevels(rnd, 3.9, { near: 24, mid: 9, far: 3, d0: 46, d1: 170, squash: 0.80, planes: 18, rubble: 5 }));
+  instancer.define('outcrop', outcropLevels(rnd, 1.6));
+  instancer.define('tree_a', treeLevels(rnd, 8.2, 1.0));
+  instancer.define('tree_b', treeLevels(rnd, 5.6, 1.35));
+  instancer.define('tree_c', treeLevels(rnd, 10.5, 0.8));
+  instancer.define('scrub_a', sageLevels(rnd, 0.62));
+  instancer.define('scrub_b', sageLevels(rnd, 0.40, { leafy: 0.8 }));
+  instancer.define('tumbleweed', tumbleweedLevels(rnd, 0.42));
+  const junk = (id, geos) => instancer.define(id, [{ geos, far: 170, shadow: true }]);
+  junk('drum', oilDrum(rnd));
+  junk('crate', crate(rnd));
+  junk('tyre', tyre(rnd));
+  junk('cart', shoppingCart(rnd));
+  junk('mattress', mattress(rnd));
+  junk('fridge', appliance(rnd, 'fridge'));
+  junk('stove', appliance(rnd, 'stove'));
+  junk('bones', bones(rnd));
+  junk('rubble', rubblePile(rnd, 1.1));
 }
 
-const ROCK_TINTS = [0xa39a88, 0x8e8578, 0xb0a68f, 0x7d7568, 0x9c8a72];
-const WOOD_TINTS = [0x8b8168, 0x7a7059, 0x958a70];
+const ROCK_TINTS = [0xffffff, 0xe6dccb, 0xf4e2c8, 0xd2c6b6, 0xf2d3b8];
+const WOOD_TINTS = [0xffffff, 0xe2d6c4, 0xcfc0aa];
 
 /**
  * Populate the world.
  *
  * @param {object} deps
- * @param {import('./Instancer.js').Instancer} deps.instancer
+ * @param {import('./LodField.js').LodField} deps.instancer
  * @param {import('../terrain/HeightField.js').HeightField} deps.hf
  * @param {(x:number,z:number)=>boolean} deps.blocked  true if a structure is here
  */
@@ -388,7 +271,7 @@ export function scatterWorld({ instancer, hf, rnd, blocked, budget = 1 }) {
   }
 
   // Outcrops only on genuinely steep ground — they are the silhouette rocks.
-  for (let i = 0; i < Math.round(420 * budget); i++) {
+  for (let i = 0; i < Math.round(130 * budget); i++) {
     const x = (rnd() * 2 - 1) * half;
     const z = (rnd() * 2 - 1) * half;
     const s = hf.slopeAt(x, z);

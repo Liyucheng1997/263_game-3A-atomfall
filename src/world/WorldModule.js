@@ -5,6 +5,7 @@ import { mulberry32, clamp, smoothstep, lerp } from '../core/Noise.js';
 import { HeightField, TERRAIN_TUNING, HM_HALF } from './terrain/HeightField.js';
 import { buildSplatMaps } from './terrain/SplatMaps.js';
 import { createTerrainTextures } from './terrain/TerrainTextures.js';
+import { forgeGround } from './terrain/GroundForge.js';
 import { createTerrainMaterial, MATERIAL_TUNING } from './terrain/TerrainMaterial.js';
 import { TerrainQuadtree, QUADTREE_TUNING } from './terrain/TerrainQuadtree.js';
 import { createSky } from './terrain/Sky.js';
@@ -14,8 +15,8 @@ import {
 
 import { createPropMaterials } from './props/Materials.js';
 import { MeshBuilder, box, place } from './props/GeoKit.js';
-import { Instancer } from './props/Instancer.js';
-import { buildCarFleet } from './props/Vehicles.js';
+import { sculptCarFleet } from './props/CarSculpt.js';
+import { buildSettlement, createFire } from './props/Settlement.js';
 import { buildHighway } from './props/Highway.js';
 import { buildVault } from './props/Vault.js';
 import { buildTown } from './props/Town.js';
@@ -25,9 +26,10 @@ import {
 } from './props/Landmarks.js';
 import { buildGasStation } from './props/Buildings.js';
 import { defineScatterPrototypes, scatterWorld, corridorSampler } from './props/Scatter.js';
-import {
-  createWindMaterial, defineVegetationPrototypes, scatterVegetation, WIND_TUNING,
-} from './props/Vegetation.js';
+import { createWindMaterial, WIND_TUNING } from './props/Vegetation.js';
+import { forgeArch, archMaterial, rockMaterial } from './props/ArchForge.js';
+import { LodField } from './props/LodField.js';
+import { GrassField } from './props/GrassField.js';
 
 /**
  * WORLD — terrain, sky, sun, and everything built on top of them.
@@ -166,6 +168,11 @@ export class WorldModule {
     };
 
     // ------------------------------------------------------------ heightfield
+    this._fleet = sculptCarFleet();
+    const aniso = Math.min(8, ctx.renderer.capabilities.getMaxAnisotropy?.() ?? 1);
+    this.ground = forgeGround(ctx.renderer, { anisotropy: aniso });
+    this.arch = forgeArch(ctx.renderer, { anisotropy: aniso });
+
     this.hf = new HeightField(0x5f3a19);
     await this.hf.generate();
     phase('heightfield');
@@ -180,21 +187,19 @@ export class WorldModule {
     await yield_();
 
     // ------------------------------------------------------------- surfaces
-    this.splat = await buildSplatMaps(hf, 4242, yield_);
+    this._chooseSpawn();
+    this.splat = await buildSplatMaps(hf, 4242, yield_, this.spawnPoint);
     phase('splat');
     await yield_();
-    this.textures = await createTerrainTextures(991, 512, yield_);
+    this.textures = await createTerrainTextures(991);
     phase('textures');
     await yield_();
 
-    const aniso = Math.min(4, ctx.renderer.capabilities.getMaxAnisotropy?.() ?? 1);
     this.terrainMaterial = createTerrainMaterial({
       splat0: this.splat.splat0,
       splat1: this.splat.splat1,
-      detail: this.textures.detail,
-      detailB: this.textures.detailB,
+      ground: this.ground,
       macro: this.textures.macro,
-      anisotropy: aniso,
     });
 
     this.quadtree = new TerrainQuadtree(hf, this.terrainMaterial);
@@ -204,15 +209,15 @@ export class WorldModule {
     this._buildLighting(ctx);
     await yield_();
 
-    // ------------------------------------------------------------- spawn
-    this._chooseSpawn();
-
     await this.quadtree.prime(this.spawnPoint.x, this.spawnPoint.z, yield_);
     phase('terrainMesh');
     await yield_();
 
     // ------------------------------------------------------------- props
     await this._buildProps(ctx, yield_, phase);
+
+    await Promise.all([this.ground.ready, this.arch.ready]);
+    phase('forge');
 
     // ------------------------------------------------------------ service
     this._publish(ctx);
@@ -237,6 +242,14 @@ export class WorldModule {
       Math.sin(S.elevation),
       Math.sin(S.azimuth) * Math.cos(S.elevation)
     ).normalize();
+
+    // RENDER owns the sun outright (three cascades); WORLD only stands one up
+    // when it is running without a render module.
+    this._standalone = !ctx.get('render');
+    if (!this._standalone) {
+      this.sun = null; this.hemi = null; this.sky = null;
+      return;
+    }
 
     const sun = new THREE.DirectionalLight(S.color, S.intensity);
     sun.name = 'world:sun';
@@ -274,9 +287,9 @@ export class WorldModule {
       ctx.scene.add(hemi);
       this.hemi = hemi;
       ctx.scene.fog = new THREE.FogExp2(S.fogColor, S.fogDensity);
-      ctx.scene.background = new THREE.Color(S.fogColor).convertSRGBToLinear();
+      ctx.scene.background = new THREE.Color(S.fogColor);
       this.sky = createSky(ctx.scene);
-      this.sky?.setSun(this._sunDir, new THREE.Color(S.color).convertSRGBToLinear());
+      this.sky?.setSun(this._sunDir, new THREE.Color(S.color));
     } else {
       this.hemi = null;
       this.sky = null;
@@ -322,7 +335,12 @@ export class WorldModule {
   async _buildProps(ctx, yield_, phase = () => {}) {
     const ctxRnd = mulberry32(0x7f3a21);
     const hf = this.hf;
-    const materials = createPropMaterials(ctx, { seed: 7331 });
+    const materials = createPropMaterials(ctx, { seed: 7331, arch: this.arch });
+    this.windMaterial = createWindMaterial({ roughness: 0.85 });
+    materials.register('rock', rockMaterial(this.ground, this.textures.macro));
+    materials.register('bark', archMaterial(this.arch, 'bark'));
+    materials.register('foliage', this.windMaterial);
+    materials.register('bulb', new THREE.MeshStandardMaterial({ color: 0x3a2a18, emissive: 0xffb866, emissiveIntensity: 5, roughness: 0.4 }));
     this.materials = materials;
     // Baking ten material sets (ours or ART's) is the single largest boot
     // cost, so it is warmed one id per tick rather than in one long stall.
@@ -331,9 +349,9 @@ export class WorldModule {
     await yield_();
 
     // --------------------------------------------------------- car fleet
-    const carInstancer = new Instancer(materials, 'world:vehicles');
-    const fleet = buildCarFleet(ctxRnd);
-    const carKinds = fleet.map((c, i) => carInstancer.define(`car${i}`, c.geos));
+    const carInstancer = new LodField(materials, 'world:vehicles');
+    const fleet = await this._fleet;
+    const carKinds = fleet.map((c, i) => carInstancer.define(`car${i}`, c.levels));
     phase('vehicles');
     await yield_();
 
@@ -409,8 +427,18 @@ export class WorldModule {
     phase('outliers');
     await yield_();
 
+    // -------------------------------------------------------- Kettle Spring
+    const KS = new MeshBuilder('kettlespring', ctxRnd);
+    const camp = buildSettlement(KS, { hf, origin: this.spawnPoint, rnd: ctxRnd });
+    districts.push({ name: 'kettlespring', group: KS.build(materials, { tileSize: DISTRICT_TILE }), colliders: KS.colliders });
+    this._blockers.push({ x: this.spawnPoint.x, z: this.spawnPoint.z, r: 43 });
+    this._fire = createFire(camp.fire);
+    ctx.scene.add(this._fire.group);
+    phase('settlement');
+    await yield_();
+
     // --------------------------------------------------- instanced scatter
-    const scatter = new Instancer(materials, 'world:scatter');
+    const scatter = new LodField(materials, 'world:scatter');
     defineScatterPrototypes(scatter, ctxRnd);
     await yield_();
     const blocked = (x, z) => {
@@ -422,32 +450,21 @@ export class WorldModule {
     };
     scatterWorld({ instancer: scatter, hf, rnd: ctxRnd, blocked, budget: 1 });
     await yield_();
-    scatter.build({ shadowMax: 2600 });
+    scatter.build();
     ctx.scene.add(scatter.group);
     this.scatter = scatter;
     phase('scatter');
     await yield_();
 
     // ------------------------------------------------------- vegetation
-    this.windMaterial = createWindMaterial();
-    const vegMaterials = { get: () => this.windMaterial };
-    const veg = new Instancer(vegMaterials, 'world:vegetation');
-    defineVegetationPrototypes(veg, ctxRnd);
-    scatterVegetation({
-      instancer: veg, hf, rnd: ctxRnd, half: HALF_EXTENT, budget: 1, blocked,
-      corridor: corridorSampler(RIVER, ctxRnd, 52),
-    });
-    // Grass is the worst value per shadow draw call in the world: thousands of
-    // 12-triangle tufts whose shadows are a few centimetres across. It receives
-    // shadow (which is what actually grounds it) but does not cast.
-    veg.build({ castShadow: false, receiveShadow: true });
-    ctx.scene.add(veg.group);
-    this.vegetation = veg;
+    this.grass = new GrassField({ hf, splat: this.splat, macro: this.textures.macro, rnd: ctxRnd });
+    ctx.scene.add(this.grass.group);
+    ctx.bus.on('engine:quality', ({ level }) => this.grass.setQuality(level));
     phase('vegetation');
     await yield_();
 
     // ------------------------------------------------------------- cars
-    carInstancer.build({ shadowMax: 400 });
+    carInstancer.build();
     ctx.scene.add(carInstancer.group);
     this.vehicles = carInstancer;
 
@@ -570,6 +587,7 @@ export class WorldModule {
   // -------------------------------------------------------------- service
 
   _publish(ctx) {
+    const self = this;
     const hf = this.hf;
     const splat = this.splat;
 
@@ -599,7 +617,13 @@ export class WorldModule {
       /** Exact heightfield ray march — cheaper and truer than a mesh raycast. */
       raycastTerrain: (origin, dir, far = 400, out = null) => hf.raycast(origin, dir, far, out),
 
-      sun: this.sun,
+      /** Forged PBR arrays, for modules that want the same surfaces. */
+      surfaces: {
+        arch: this.arch, ground: this.ground, macro: this.textures.macro,
+        /** One forged surface as a plain material, for props built elsewhere. */
+        material: (id, params = {}) => archMaterial(this.arch, id, { params: { vertexColors: false, ...params } }),
+      },
+      get sun() { return self.sun ?? ctx.get('render')?.cascades?.lights[0] ?? null; },
       hemisphere: this.hemi,
       sky: this.sky,
       landmarks: this.landmarks,
@@ -753,7 +777,7 @@ export class WorldModule {
       stats: () => {
         const inst = {};
         let instTris = 0;
-        for (const farm of [self.scatter, self.vegetation, self.vehicles]) {
+        for (const farm of [self.scatter, self.vehicles]) {
           for (const m of farm?.meshes ?? []) {
             inst[m.name] = m.count;
             instTris += m.count * (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3;
@@ -856,6 +880,12 @@ export class WorldModule {
       this.windMaterial.userData.uniforms.uTime.value = this._elapsed;
     }
     this.sky?.update(this._elapsed, cam.position);
+    this._v ??= new THREE.Vector3();
+    this._v.set(streamX, ctx.time.frame > 2 ? cam.position.y : this.spawnPoint.y + 1.7, streamZ);
+    this.scatter?.update(this._v);
+    this.vehicles?.update(this._v);
+    this._fire?.update(this._elapsed);
+    this.grass?.update(this._v, this._elapsed, this._playerApi?.position);
 
     // Discovery.
     for (const l of this.landmarks) {
@@ -875,11 +905,11 @@ export class WorldModule {
     this.quadtree?.dispose();
     this.terrainMaterial?.dispose();
     this.splat?.dispose();
-    this.textures?.detail.dispose();
-    this.textures?.detailB?.dispose();
+    this.ground?.dispose();
     this.textures?.macro.dispose();
     this.scatter?.dispose();
-    this.vegetation?.dispose();
+    this.grass?.dispose();
+    this.arch?.dispose();
     this.vehicles?.dispose();
     this.windMaterial?.dispose();
     this.materials?.dispose();

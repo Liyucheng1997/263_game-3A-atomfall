@@ -15,6 +15,9 @@ import * as THREE from 'three';
 export class CameraDirector {
   constructor(ctx) {
     this.ctx = ctx;
+    // Lights exist from boot at intensity 0: adding one mid-conversation would
+    // change the light count and recompile every material in view.
+    this._ensureLight();
     this.active = false;
     this.blend = 0;
     this.speed = 2.9;

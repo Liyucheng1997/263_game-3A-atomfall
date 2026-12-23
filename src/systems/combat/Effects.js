@@ -84,13 +84,11 @@ export class CombatEffects {
     // with intensity 0 when idle so it costs nothing.
     this.viewLight = new THREE.PointLight(0xffcf8a, 0, 2.2, 2.0);
     this.viewLight.castShadow = false;
-    this.viewLight.visible = false;
     this.viewFx.add(this.viewLight);
 
     // One shared world light: bolts, world muzzles and explosions take turns.
     this.worldLight = new THREE.PointLight(0xffaa66, 0, 16, 2.0);
     this.worldLight.castShadow = false;
-    this.worldLight.visible = false;
     this.world.add(this.worldLight);
     this._worldLightLife = 0;
     this._worldLightOwner = null;
@@ -106,7 +104,6 @@ export class CombatEffects {
     this.worldLight.color.setHex(color);
     this.worldLight.intensity = intensity;
     this.worldLight.distance = distance;
-    this.worldLight.visible = true;
     return true;
   }
 
@@ -180,7 +177,6 @@ export class CombatEffects {
       this.viewLight.position.copy(this.viewFx.worldToLocal(this._v));
       this.viewLight.color.setHex(color);
       this.viewLight.intensity = opts.light;
-      this.viewLight.visible = true;
       this._viewLightLife = 0.055;
       this._viewLightMax = opts.light;
     }
@@ -879,19 +875,17 @@ export class CombatEffects {
     this._updateExplosions(dt);
     this._updateThrown(dt);
 
-    if (this.viewLight.visible) {
+    if (this.viewLight.intensity > 0) {
       this._viewLightLife -= dt;
       if (this._viewLightLife <= 0) {
-        this.viewLight.visible = false;
         this.viewLight.intensity = 0;
       } else {
         this.viewLight.intensity = this._viewLightMax * (this._viewLightLife / 0.055);
       }
     }
-    if (this.worldLight.visible) {
+    if (this.worldLight.intensity > 0) {
       this._worldLightLife -= dt;
       if (this._worldLightLife <= 0) {
-        this.worldLight.visible = false;
         this.worldLight.intensity = 0;
         this._worldLightOwner = null;
       } else if (this._worldLightOwner === 'explosion') {

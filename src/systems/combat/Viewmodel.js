@@ -89,6 +89,7 @@ export class Viewmodel {
     this.bobAmount = 0;
     this.stepImpulse = 0;
     this.breath = Math.random() * 100;
+    this.stowT = 0;                        // put away while the Armlink is up
     this.lowerT = 0;                       // sprint / obstruction lower
 
     this.player = null;
@@ -185,9 +186,25 @@ export class Viewmodel {
     // 40 cm from the lens is read for craft, not just for shape, and a little
     // extra separation from the background is standard practice — but it is a
     // multiplier on the live sun, not a floor, so night stays night.
-    const KEY_GAIN = 1.22;
-    const AMBIENT_GAIN = 1.15;
-    this.key.intensity = clamp(r.keyIntensity * KEY_GAIN, 0.06, 8);
+    const KEY_GAIN = 0.95;
+    const AMBIENT_GAIN = 1.0;
+    // Step into shade and the gun goes into shade. One ray toward the sun every
+    // few frames, eased, is all it takes for the weapon to belong to the place.
+    const L = r.lightDirection;
+    if (L) {
+      this._sunTick = (this._sunTick ?? 0) + 1;
+      if (this._sunTick % 5 === 0) {
+        const eye = this.ctx.camera.position, w = this.ctx.get('world');
+        const blocked = !!w?.raycastTerrain?.(eye, L, 260) || !!this.ctx.collision.raycast(eye, L, 90, (h) => !h.object.userData.isHitbox);
+        this._sunWant = blocked ? 0.10 : 1;
+      }
+      this._sunLit = lerp(this._sunLit ?? 1, this._sunWant ?? 1, 0.10);
+      // Key from the real sun bearing, expressed in eye space.
+      this._v2.copy(L).applyQuaternion(this._q.copy(this.ctx.viewCamera.quaternion).invert());
+      this._v2.y = Math.max(this._v2.y, 0.18);
+      this.key.position.copy(this._v2).add(this.key.target.position);
+    }
+    this.key.intensity = clamp(r.keyIntensity * KEY_GAIN * (this._sunLit ?? 1), 0.04, 12);
     if (r.sunColor?.isColor) this.key.color.copy(r.sunColor);
     this.mats.setEnvIntensity(clamp(r.ambientIntensity * AMBIENT_GAIN, 0.05, 3));
   }
@@ -552,6 +569,9 @@ export class Viewmodel {
     this.rig.position.copy(ctx.viewCamera.position);
     this.rig.quaternion.copy(ctx.viewCamera.quaternion);
 
+    // Nobody talks to a doctor over the top of a pistol.
+    this.rig.visible = !ctx.get('dialogue')?.isOpen?.();
+
     this._updateAds(dt);
     this._updateSway(dt, ctx);
     this._updateBob(dt);
@@ -647,6 +667,7 @@ export class Viewmodel {
     // Sprint lowers the weapon out of the sight line.
     const wantLower = (p?.isSprinting && !this.clip.playing) ? 1 : 0;
     this.lowerT = lerp(this.lowerT, wantLower, 1 - Math.pow(0.0008, dt));
+    this.stowT = lerp(this.stowT, this.stowed ? 1 : 0, 1 - Math.pow(0.00002, dt));
   }
 
   _updateRecoil(dt) {
@@ -762,7 +783,7 @@ export class Viewmodel {
     this._v.y += this.swayPos.y + this._bobY + this._breathY + this.kickPos.y + this._animPos.y;
     this._v.z += this.swayPos.z + this._bobZ + this.kickPos.z + this._animPos.z;
     // sprint lower
-    this._v.y -= lower * 0.075;
+    this._v.y -= lower * 0.075 + this.stowT * 0.42;
     this._v.z += lower * 0.035;
     this.hold.position.copy(this._v);
 

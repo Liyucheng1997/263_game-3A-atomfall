@@ -222,7 +222,9 @@ export class TerrainQuadtree {
 
     const cxLocal = node.size * 0.5;
     const cyLocal = (minY + maxY) * 0.5;
-    const half = Math.hypot(node.size * 0.5, (maxY - minY) * 0.5 + skirtDepth);
+    // To the CORNER of the tile. Measured to the edge, the sphere missed the
+    // corners and the ground under the player's feet could be culled.
+    const half = Math.hypot(node.size * Math.SQRT1_2, (maxY - minY) * 0.5 + skirtDepth);
     geo.boundingSphere = new THREE.Sphere(
       new THREE.Vector3(cxLocal, cyLocal, cxLocal),
       half * 1.02 + 1

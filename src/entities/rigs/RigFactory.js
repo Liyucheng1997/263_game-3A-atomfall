@@ -5,7 +5,11 @@ import {
   humanoidSkeleton, dogSkeleton, roachSkeleton, eyebotSkeleton, turretSkeleton,
   instantiateBones,
 } from './Skeletons.js';
-import { buildHumanoid, buildDog, buildRoach, buildEyebot, buildTurret } from './Bodies.js';
+import { buildEyebot, buildTurret } from './Bodies.js';
+import { sculptHumanoid, sculptDog, sculptRoach } from '../sculpt/Anatomy.js';
+import { sculpt } from '../sculpt/Clay.js';
+import { SculptPool } from '../sculpt/SculptPool.js';
+import { characterMaterial } from '../sculpt/CharacterMaterial.js';
 
 /**
  * Builds and caches one skinned geometry per archetype *variant*, then stamps
@@ -40,13 +44,20 @@ const SKELETON_BUILDERS = {
   turret: turretSkeleton,
 };
 
+/** Hard-surface machines are still turned on the lathe… */
 const BODY_BUILDERS = {
-  humanoid: buildHumanoid,
-  dog: buildDog,
-  roach: buildRoach,
   eyebot: buildEyebot,
   turret: buildTurret,
 };
+/** …everything with a pulse is sculpted. */
+const SCULPTORS = {
+  humanoid: (spec, style, rng, def) => sculptHumanoid(spec, style, rng,
+    def.id === 'ghoul' && !style.posture ? 'ghoul' : def.id === 'ghoul' ? 'ghoul' : def.id === 'brute' ? 'brute' : 'human'),
+  dog: sculptDog,
+  roach: sculptRoach,
+};
+/** Voxel scale per level of detail, and the distance the coarse one takes over. */
+const LOD_SCALES = [1, 2.6];
 
 /** Hitbox volumes in bone-local space, per skeleton kind. */
 function hitboxLayout(kind, spec) {
@@ -105,10 +116,19 @@ function hitboxLayout(kind, spec) {
 export class RigFactory {
   constructor() {
     this.mats = materials();
+    this.material = characterMaterial(null);
+    this.pool = null;
     this.specs = new Map();
     this.geoms = new Map();
     this.hitGeo = new THREE.BoxGeometry(1, 1, 1);
     this.stats = { geometries: 0, triangles: 0 };
+  }
+
+  /** WORLD owns the forged surfaces and lands after sculpting has started. */
+  setSurfaces(arch) {
+    if (!arch) return;
+    this.material.dispose();
+    this.material = characterMaterial(arch);
   }
 
   key(def, vi) {
@@ -148,20 +168,63 @@ export class RigFactory {
     return s;
   }
 
+  _rng(k) { return mulberry32(hashSeed(k) ^ 0x9e3779b9); }
+
+  _pack(l, spec) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(l.pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(l.nor, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(l.col, 3));
+    g.setAttribute('aSur', new THREE.BufferAttribute(l.sur, 2));
+    g.setAttribute('skinIndex', new THREE.BufferAttribute(l.si, 4));
+    g.setAttribute('skinWeight', new THREE.BufferAttribute(l.sw, 4));
+    g.setIndex(new THREE.BufferAttribute(l.idx, 1));
+    const h = spec.height;
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, h * 0.5, 0), Math.max(1.1, h * 0.95));
+    return g;
+  }
+
+  _store(k, spec, lods) {
+    const g = this._pack(lods[0], spec);
+    g.userData.far = lods[1] ? this._pack(lods[1], spec) : g;
+    g.userData.triangles = lods[0].idx.length / 3;
+    this.stats.geometries++; this.stats.triangles += g.userData.triangles;
+    this.geoms.set(k, g);
+    return g;
+  }
+
+  /** Mesh a batch of rigs across the worker pool. Resolves when all are cached. */
+  async prebake(list) {
+    this.pool ??= new SculptPool();
+    await Promise.all(list.map(async ([def, vi]) => {
+      const k = this.key(def, vi), kind = def.rig.kind;
+      if (this.geoms.has(k)) return;
+      if (!SCULPTORS[kind]) { this.geometry(def, vi); return; }
+      const spec = this.spec(def, vi);
+      const layers = SCULPTORS[kind](spec, this.variantOf(def, vi), this._rng(k), def).data();
+      const lods = await this.pool.run(layers, LOD_SCALES);
+      this._store(k, spec, lods);
+    }));
+    this.pool.close(); this.pool = null;
+  }
+
   geometry(def, vi) {
     const k = this.key(def, vi);
     let g = this.geoms.get(k);
     if (g) return g;
-    const spec = this.spec(def, vi);
-    const variant = this.variantOf(def, vi);
-    const rng = mulberry32(hashSeed(k) ^ 0x9e3779b9);
-    const builder = BODY_BUILDERS[def.rig.kind](spec, variant, rng);
+    const spec = this.spec(def, vi), kind = def.rig.kind, variant = this.variantOf(def, vi);
+    if (SCULPTORS[kind]) {
+      const layers = SCULPTORS[kind](spec, variant, this._rng(k), def).data();
+      return this._store(k, spec, LOD_SCALES.map((s) => sculpt(layers, s)));
+    }
+    const builder = BODY_BUILDERS[kind](spec, variant, this._rng(k));
     const h = spec.height;
     g = builder.finish({
       skinned: true,
       boundingRadius: Math.max(1.1, h * 0.95),
       boundingCenter: new THREE.Vector3(0, h * 0.5, 0),
     });
+    g.userData.far = g;
     g.userData.triangles = builder.triangles;
     this.stats.geometries++;
     this.stats.triangles += builder.triangles;
@@ -175,7 +238,9 @@ export class RigFactory {
     const geom = this.geometry(def, vi);
     const bones = instantiateBones(spec);
 
-    const mesh = new THREE.SkinnedMesh(geom, this.mats.array);
+    const mesh = new THREE.SkinnedMesh(geom, this.material);
+    mesh.userData.near = geom;
+    mesh.userData.far = geom.userData.far ?? geom;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = true;
@@ -216,7 +281,9 @@ export class RigFactory {
   }
 
   dispose() {
-    for (const g of this.geoms.values()) g.dispose();
+    for (const g of this.geoms.values()) { g.userData.far?.dispose(); g.dispose(); }
+    this.material.dispose();
+    this.pool?.close();
     this.geoms.clear();
     this.specs.clear();
     this.hitGeo.dispose();

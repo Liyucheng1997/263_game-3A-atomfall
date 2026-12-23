@@ -628,6 +628,14 @@ const CSS = `
 
 .atf-opt { display: flex; align-items: center; gap: var(--gap); font-size: var(--t2); letter-spacing: 0.14em; }
 .atf-opt .lbl { flex: 0 0 26ch; color: var(--phos-mid); white-space: nowrap; }
+.atf-opt .val { min-width: 6ch; color: var(--phos-hot); }
+.atf-opt.mid { justify-content: center; }
+.atf-range { pointer-events: auto; appearance: none; -webkit-appearance: none; width: 22ch; height: 3px; background: var(--phos-mid); outline: none; cursor: pointer; }
+.atf-range::-webkit-slider-thumb { -webkit-appearance: none; width: 11px; height: 19px; background: var(--phos-hot); border: 0; }
+.atf-range::-moz-range-thumb { width: 11px; height: 19px; background: var(--phos-hot); border: 0; border-radius: 0; }
+.atf-keys { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: .5em 1.6em; font-size: var(--t2); letter-spacing: .1em; }
+.atf-keys b { color: var(--phos-hot); font-weight: inherit; text-align: right; white-space: nowrap; }
+.atf-keys span { color: var(--phos); white-space: nowrap; }
 .atf-btn { pointer-events: auto; cursor: pointer; font: inherit; text-transform: uppercase;
            letter-spacing: 0.16em; color: var(--phos); background: transparent;
            border: 1px solid rgba(var(--phos-rgb), 0.42); padding: calc(var(--u) * 0.35) var(--u); }

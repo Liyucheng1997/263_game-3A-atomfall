@@ -505,6 +505,7 @@ export class AudioModule {
     });
     this._on('world:timeOfDay', (p) => this.ambience.setTimeOfDay(p.hours ?? 12));
     this._on('world:interact', () => this.engine.play('world.interact', {}));
+    this._on('settings:changed', (s) => { if (s?.volume !== undefined) this.engine.setMasterVolume(s.volume); });
     this._on('world:lootOpened', () => this.engine.play('world.lootOpen', {}));
 
     // ----------------------------------------------------------------- UI

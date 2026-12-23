@@ -42,7 +42,7 @@ export const WEAPON_DEFS = {
   pistol10mm: {
     id: 'pistol10mm', name: 'Halloran D-40 10mm Pistol', class: 'pistol', skill: 'smallGuns',
     builder: 'pistol10mm',
-    damage: 24, apCost: 17, fireRate: 5.4, magazine: 12, spread: 2.6 * R,
+    damage: 24, apCost: 17, fireRate: 5.4, magazine: 12, spread: 1.0 * R,
     recoil: RECOIL.lightPistol, range: 55, critMult: 1.6,
     ammoType: 'ammo_10mm', weight: 3.2, value: 260,
     fireMode: 'semi', reloadTime: 1.85, reloadKind: 'magazine',
@@ -65,8 +65,8 @@ export const WEAPON_DEFS = {
   combatShotgun: {
     id: 'combatShotgun', name: 'Ranger Combat Shotgun', class: 'shotgun', skill: 'smallGuns',
     builder: 'combatShotgun',
-    damage: 13, pellets: 8, apCost: 30, fireRate: 2.1, magazine: 12, spread: 6.4 * R,
-    pelletSpread: 4.8 * R,
+    damage: 13, pellets: 8, apCost: 30, fireRate: 2.1, magazine: 12, spread: 1.2 * R,
+    pelletSpread: 3.1 * R,
     recoil: RECOIL.shotgun, range: 26, critMult: 1.4,
     ammoType: 'ammo_shell', weight: 12.0, value: 640,
     fireMode: 'semi', reloadTime: 3.1, reloadKind: 'drum',
@@ -89,7 +89,7 @@ export const WEAPON_DEFS = {
   huntingRifle: {
     id: 'huntingRifle', name: 'Widowmaker Hunting Rifle', class: 'rifle', skill: 'smallGuns',
     builder: 'huntingRifle',
-    damage: 62, apCost: 34, fireRate: 0.9, magazine: 5, spread: 1.35 * R,
+    damage: 62, apCost: 34, fireRate: 0.9, magazine: 5, spread: 0.9 * R,
     recoil: RECOIL.boltRifle, range: 240, critMult: 2.4,
     ammoType: 'ammo_308', weight: 8.5, value: 720,
     fireMode: 'bolt', cycleTime: 1.05, reloadTime: 3.4, reloadKind: 'bolt',
@@ -110,7 +110,7 @@ export const WEAPON_DEFS = {
   assaultRifle: {
     id: 'assaultRifle', name: 'Halloran H-14 Assault Rifle', class: 'automatic', skill: 'smallGuns',
     builder: 'assaultRifle',
-    damage: 20, apCost: 25, fireRate: 9.2, magazine: 40, spread: 3.4 * R,
+    damage: 20, apCost: 25, fireRate: 9.2, magazine: 40, spread: 1.35 * R,
     recoil: RECOIL.autoRifle, range: 130, critMult: 1.35,
     ammoType: 'ammo_556', weight: 10.5, value: 810,
     fireMode: 'auto', altFireModes: ['auto', 'burst', 'semi'], burst: 3, burstDelay: 0.075,
@@ -134,7 +134,7 @@ export const WEAPON_DEFS = {
   laserRifle: {
     id: 'laserRifle', name: 'Meridian ML-4 Laser Rifle', class: 'energy', skill: 'energyWeapons',
     builder: 'laserRifle',
-    damage: 34, apCost: 23, fireRate: 4.0, magazine: 24, spread: 1.1 * R,
+    damage: 34, apCost: 23, fireRate: 4.0, magazine: 24, spread: 0.55 * R,
     recoil: RECOIL.energy, range: 180, critMult: 2.0,
     ammoType: 'ammo_cell', weight: 8.0, value: 1250,
     fireMode: 'semi', reloadTime: 2.4, reloadKind: 'cell',
@@ -156,7 +156,7 @@ export const WEAPON_DEFS = {
   plasmaRifle: {
     id: 'plasmaRifle', name: 'Glow-Caster Plasma Rifle', class: 'energy', skill: 'energyWeapons',
     builder: 'plasmaRifle',
-    damage: 58, apCost: 32, fireRate: 1.6, magazine: 16, spread: 2.2 * R,
+    damage: 58, apCost: 32, fireRate: 1.6, magazine: 16, spread: 0.9 * R,
     recoil: RECOIL.plasma, range: 90, critMult: 1.8,
     ammoType: 'ammo_plasma', weight: 11.0, value: 1900,
     fireMode: 'charge', chargeTime: 0.85, chargeDamageMul: 2.35, chargeSpreadMul: 0.35,
@@ -181,7 +181,7 @@ export const WEAPON_DEFS = {
   minigun: {
     id: 'minigun', name: 'Thresher Minigun', class: 'heavy', skill: 'smallGuns',
     builder: 'minigun',
-    damage: 12, apCost: 55, fireRate: 15.5, magazine: 240, spread: 5.6 * R,
+    damage: 12, apCost: 55, fireRate: 15.5, magazine: 240, spread: 2.4 * R,
     recoil: RECOIL.minigun, range: 90, critMult: 1.1,
     ammoType: 'ammo_556', weight: 27.0, value: 2400,
     fireMode: 'auto', spinUp: 0.72, spinDown: 1.1,

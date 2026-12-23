@@ -9,6 +9,7 @@ import { Feedback } from './hud/Feedback.js';
 import { Notifications } from './hud/Notifications.js';
 import { Prompt } from './hud/Prompt.js';
 import { Overlays } from './hud/Overlays.js';
+import { Objectives } from './hud/Objectives.js';
 import { installDebug } from './hud/debug.js';
 
 /**
@@ -94,6 +95,7 @@ export class Hud {
     this.crosshair = new Crosshair(centre, ctx);
     this.stealth = new Stealth(centre, ctx);
     this.prompt = new Prompt(centre);
+    this.objectives = new Objectives(stage, ctx);
 
     // ---- full-screen states ----------------------------------------------
     this.overlays = new Overlays(stage, ctx, this);
@@ -265,6 +267,7 @@ export class Hud {
     this.stealth.update(ctx, now, dt);
     this.feedback.update(ctx, now);
     this.notifications.update(ctx, now, dt);
+    this.objectives.update(ctx);
     this._updateXp(ctx, now);
 
     if (this._pendingLevelUp && now >= this._pendingLevelUp) {
@@ -342,6 +345,7 @@ export class Hud {
     this.crosshair?.dispose();
     this.stealth?.dispose();
     this.feedback?.dispose();
+    this.objectives?.dispose();
     this.root?.remove();
     releaseStyle();
     if (window.__hudDebug__) delete window.__hudDebug__;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { handGeometry, sleeveGeometry, handMaterial } from './HandSculpt.js';
 import { PartBuilder, bevelBox, taperBox, machinedCyl, lathe, tubeWall, knurled,
   hexBolt, rivet, rivetRow, screw, torusArc, helix, cable, sphere, dome, cone } from '../GeoKit.js';
 
@@ -45,6 +46,16 @@ function digit(len, r0, r1, seg = 7) {
 export function buildHand(mats, { side = 1, pose = 'pistol', variant = 'glove', triggerFinger = true } = {}) {
   const S = side;                                   // +1 right, -1 left
   const power = variant === 'power';
+  if (!power) {
+    const { geometry, wrist } = handGeometry(S, pose === 'support' ? 'support' : 'pistol', triggerFinger);
+    const root = new THREE.Group(), mesh = new THREE.Mesh(geometry, handMaterial(mats));
+    mesh.frustumCulled = false;
+    root.add(mesh);
+    const w = new THREE.Object3D();
+    w.position.fromArray(wrist);
+    root.add(w);
+    return { root, nodes: { root }, anchors: { wrist: w }, wrist: w };
+  }
   const SK = power ? 1.34 : 1.0;                    // gauntlet bulk
   const skin = power ? 'armorSteel' : 'glove';
   const trim = power ? 'armorTrim' : 'leather';
@@ -178,6 +189,13 @@ export function buildArmSegments(mats, { side = 1, variant = 'glove' } = {}) {
   const power = variant === 'power';
   const L1 = power ? 0.320 : 0.310;                 // shoulder → elbow
   const L2 = power ? 0.298 : 0.285;                 // elbow → wrist
+  if (!power) {
+    const mk = (part, L) => {
+      const g = new THREE.Group(), m = new THREE.Mesh(sleeveGeometry(part, side, L), handMaterial(mats));
+      m.frustumCulled = false; g.add(m); return g;
+    };
+    return { nodes: { upper: mk('upper', L1), fore: mk('fore', L2) }, L1, L2 };
+  }
   const b = new PartBuilder(mats, { uvScale: power ? 10 : 16 });
 
   // ---- upper arm ---------------------------------------------------------
